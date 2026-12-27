@@ -1,0 +1,819 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/auth/login": {
+      "post": {
+        "operationId": "AuthController_login",
+        "summary": "Log in with an email and password",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email",
+                    "example": "sacco@payassure.farm"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "example": "SaccoPass123!"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returns a signed JWT access token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accessToken"
+                  ],
+                  "properties": {
+                    "accessToken": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The email or password is invalid."
+          }
+        },
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "operationId": "AuthController_register",
+        "summary": "Register a user account",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "email",
+                  "password"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "example": "new-farmer"
+                  },
+                  "email": {
+                    "type": "string",
+                    "format": "email",
+                    "example": "farmer@example.com"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "example": "StrongPass123!"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Creates a user account with the USER account role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "username",
+                    "email",
+                    "role"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "username": {
+                      "type": "string"
+                    },
+                    "email": {
+                      "type": "string",
+                      "format": "email"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/jobs": {
+      "post": {
+        "operationId": "JobsController_create",
+        "summary": "Create a job and prompt the farmer to pay by M-Pesa",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Jobs"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/jobs/{id}": {
+      "get": {
+        "operationId": "JobsController_get",
+        "summary": "Get job status and split lines",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Jobs"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/jobs/driver/{driverId}": {
+      "get": {
+        "operationId": "JobsController_listDriverJobs",
+        "summary": "List a driver jobs for a given day",
+        "parameters": [
+          {
+            "name": "driverId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Jobs"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/owners": {
+      "post": {
+        "operationId": "PartiesController_registerOwner",
+        "summary": "Register a tractor owner as pending",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/{id}": {
+      "get": {
+        "operationId": "PartiesController_get",
+        "summary": "Get a party profile",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "PartiesController_update",
+        "summary": "Update a party profile",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/{id}/payout-change": {
+      "post": {
+        "operationId": "PartiesController_requestPayoutChange",
+        "summary": "Request a verified payout detail change",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/{id}/payout-change/confirm": {
+      "post": {
+        "operationId": "PartiesController_confirmPayoutChange",
+        "summary": "Confirm a payout detail change with an SMS code",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/{id}/approval": {
+      "post": {
+        "operationId": "PartiesController_approveOwner",
+        "summary": "Approve or reject a tractor owner",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/{id}/tractors": {
+      "post": {
+        "operationId": "PartiesController_registerTractor",
+        "summary": "Register a tractor for an owner",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/{id}/drivers": {
+      "post": {
+        "operationId": "PartiesController_registerDriver",
+        "summary": "Register a driver for an owner",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/tractors/{tractorId}/assignments": {
+      "post": {
+        "operationId": "PartiesController_assignDriver",
+        "summary": "Assign a driver to a tractor",
+        "parameters": [
+          {
+            "name": "tractorId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/assignments/{id}": {
+      "delete": {
+        "operationId": "PartiesController_unassignDriver",
+        "summary": "Unassign a driver from a tractor",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/parties/farmers": {
+      "post": {
+        "operationId": "PartiesController_registerFarmer",
+        "summary": "Register a farmer and link a sacco",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Parties"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/payments/callbacks/mpesa": {
+      "post": {
+        "operationId": "PaymentsController_callback",
+        "summary": "Receive and validate the M-Pesa STK callback",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Payments"
+        ]
+      }
+    },
+    "/payments/callbacks/b2c-result/{splitId}": {
+      "post": {
+        "operationId": "PaymentsController_b2cCallback",
+        "summary": "Record an M-Pesa B2C payout result",
+        "parameters": [
+          {
+            "name": "splitId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Payments"
+        ]
+      }
+    },
+    "/payments/callbacks/b2c-timeout/{splitId}": {
+      "post": {
+        "operationId": "PaymentsController_b2cTimeout",
+        "summary": "Record an M-Pesa B2C payout timeout",
+        "parameters": [
+          {
+            "name": "splitId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Payments"
+        ]
+      }
+    },
+    "/admin/rate-card/{serviceType}": {
+      "get": {
+        "operationId": "AdminController_getRateCard",
+        "summary": "View the active rate card",
+        "parameters": [
+          {
+            "name": "serviceType",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "AdminController_updateRateCard",
+        "summary": "Update a rate card as a dated replacement",
+        "parameters": [
+          {
+            "name": "serviceType",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/admin/fixed-parties/{id}": {
+      "patch": {
+        "operationId": "AdminController_updateFixedParty",
+        "summary": "Update aggregator or PayAssure fixed-party settings",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/admin/jobs": {
+      "get": {
+        "operationId": "AdminController_listJobs",
+        "summary": "List jobs and their split lines with filters",
+        "parameters": [
+          {
+            "name": "status",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/admin/reconciliation": {
+      "get": {
+        "operationId": "AdminController_reconciliation",
+        "summary": "Reconcile M-Pesa receipts, NCBA deposits and payouts",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          }
+        },
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "info": {
+    "title": "PayAssure Farm API",
+    "description": "PayAssure Farm payment flow:\n1. Driver submits acres.\n2. Farmer pays by M-Pesa.\n3. PayAssure intercepts.\n4. NCBA holds funds.\n5. Five parties receive their share.",
+    "version": "1.0.0",
+    "contact": {}
+  },
+  "tags": [
+    {
+      "name": "Authentication",
+      "description": "User registration and login"
+    },
+    {
+      "name": "Jobs",
+      "description": "Job creation and driver summaries"
+    },
+    {
+      "name": "Parties",
+      "description": "Owners, drivers, tractors and farmers"
+    },
+    {
+      "name": "Payments",
+      "description": "M-Pesa and payout callbacks"
+    },
+    {
+      "name": "Admin",
+      "description": "Rate cards, fixed parties and reconciliation"
+    }
+  ],
+  "servers": [],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "type": "http"
+      }
+    },
+    "schemas": {}
+  }
+}

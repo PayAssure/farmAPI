@@ -1,0 +1,65 @@
+# PayAssure Farm API
+
+A NestJS and Prisma API for M-Pesa farm service payments. A driver submits acres, the farmer pays by M-Pesa, NCBA holds the funds, and PayAssure records the five-way split.
+
+## Run
+
+```sh
+npm install
+cp .env.example .env
+npm run prisma:generate
+npm run migrate:deploy
+npm run prisma:seed
+npm run dev
+```
+
+Swagger UI: `http://localhost:3015/api`.
+Full API reference: [documentation/API.md](documentation/API.md).
+OpenAPI JSON: [documentation/openapi.json](documentation/openapi.json).
+
+## Required environment
+
+```env
+DATABASE_URL=postgresql://payassure:change-me@localhost:5432/farmapi
+JWT_SECRET=replace-me
+MPESA_ENVIRONMENT=sandbox
+MPESA_CONSUMER_KEY=
+MPESA_CONSUMER_SECRET=
+MPESA_SHORTCODE=
+MPESA_PARTYA=
+MPESA_PASSKEY=
+MPESA_INITIATOR_NAME=
+MPESA_INITIATOR_PASSWORD=
+MPESA_CALLBACK_URL=https://api.example.com
+MPESA_CALLBACK_SIGNATURE=
+AGGREGATOR_PHONE=
+AGGREGATOR_MPESA_NUMBER=
+PAYASSURE_PHONE=
+PAYASSURE_MPESA_NUMBER=
+CORS_ORIGIN=
+```
+
+Fixed-party and rate-card data can also be maintained through the Admin endpoints.
+
+## Demo authentication accounts
+
+The login implementation accepts email and password. Seeded accounts have the account role `USER`; their linked Party record provides the SACCO, TRACTOR_OWNER or DRIVER role.
+
+| Party role | Email | Password | Account state |
+|---|---|---|---|
+| SACCO | `sacco@payassure.farm` | `SaccoPass123!` | active |
+| TRACTOR_OWNER | `owner@payassure.farm` | `OwnerPass123!` | active/approved |
+| TRACTOR_OWNER | `pending-owner@payassure.farm` | `PendingOwner123!` | pending |
+| DRIVER | `driver1@payassure.farm` | `DriverPass123!` | active |
+| DRIVER | `driver2@payassure.farm` | `DriverPass123!` | active |
+
+The seed aborts before making changes if any demo user or its Party link already exists. Demo credentials are development-only and must be removed or rotated before production.
+
+## Tests
+
+```sh
+npm test
+npm run build
+npm run migrate:deploy
+```
+# farmAPI

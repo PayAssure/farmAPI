@@ -1,0 +1,291 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum PartyRole {
+  TRACTOR_OWNER
+  DRIVER
+  SACCO
+  AGGREGATOR
+  PLATFORM
+}
+
+enum PartyStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum TractorStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum JobStatus {
+  CREATED
+  AWAITING_PAYMENT
+  PAID
+  SPLIT_COMPLETED
+  FAILED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESSFUL
+  FAILED
+}
+
+enum PayoutStatus {
+  PENDING
+  SUBMITTED
+  SUCCESSFUL
+  FAILED
+}
+
+enum ChangeVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+model User {
+  id                  String               @id @default(cuid())
+  username            String               @unique
+  email               String               @unique
+  passwordHash        String
+  role                UserRole             @default(USER)
+  isActive            Boolean              @default(true)
+  refreshTokenVersion Int                  @default(0)
+  partyId             String?              @unique
+  party               Party?               @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  passwordResetTokens PasswordResetToken[]
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  @@map("users")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model Party {
+  id                String                      @id @default(cuid())
+  role              PartyRole
+  name              String
+  phone             String
+  mpesaPayoutNumber String
+  status            PartyStatus                 @default(PENDING)
+  approvalStatus    ApprovalStatus              @default(PENDING)
+  saccoId           String?
+  sacco             Party?                      @relation("SaccoParty", fields: [saccoId], references: [id], onDelete: SetNull)
+  members           Party[]                     @relation("SaccoParty")
+  user              User?
+  tractors          Tractor[]
+  ownedAssignments  DriverAssignment[]          @relation("OwnerAssignments")
+  driverAssignments DriverAssignment[]          @relation("DriverAssignments")
+  jobsAsDriver      Job[]                       @relation("DriverJobs")
+  splits            Split[]
+  payoutChanges     PayoutDetailChangeRequest[]
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+
+  @@index([role, status])
+  @@index([saccoId])
+  @@map("parties")
+}
+
+model Tractor {
+  id           String             @id @default(cuid())
+  registration String             @unique
+  label        String?
+  ownerPartyId String
+  ownerParty   Party              @relation(fields: [ownerPartyId], references: [id], onDelete: Restrict)
+  status       TractorStatus      @default(ACTIVE)
+  assignments  DriverAssignment[]
+  jobs         Job[]
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  @@index([ownerPartyId, status])
+  @@map("tractors")
+}
+
+model DriverAssignment {
+  id         String    @id @default(cuid())
+  driverId   String
+  driver     Party     @relation("DriverAssignments", fields: [driverId], references: [id], onDelete: Cascade)
+  tractorId  String
+  tractor    Tractor   @relation(fields: [tractorId], references: [id], onDelete: Cascade)
+  ownerId    String
+  owner      Party     @relation("OwnerAssignments", fields: [ownerId], references: [id], onDelete: Cascade)
+  activeFrom DateTime  @default(now())
+  activeTo   DateTime?
+
+  @@unique([driverId, tractorId, activeFrom])
+  @@index([tractorId, activeTo])
+  @@index([ownerId, activeTo])
+  @@map("driver_assignments")
+}
+
+model Farmer {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String   @unique
+  saccoId   String
+  jobs      Job[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([saccoId])
+  @@map("farmers")
+}
+
+model FixedPartySetting {
+  id                String   @id
+  name              String
+  phone             String
+  mpesaPayoutNumber String
+  updatedAt         DateTime @updatedAt
+
+  @@map("fixed_party_settings")
+}
+
+model RateCard {
+  id                  String    @id @default(cuid())
+  serviceType         String    @unique
+  pricePerAcre        Int
+  tractorOwnerPerAcre Int
+  driverPerAcre       Int
+  saccoPerAcre        Int
+  aggregatorPerAcre   Int
+  platformPerAcre     Int
+  effectiveFrom       DateTime  @default(now())
+  effectiveTo         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([serviceType, effectiveFrom])
+  @@map("rate_cards")
+}
+
+model Job {
+  id          String    @id @default(cuid())
+  driverId    String
+  driver      Party     @relation("DriverJobs", fields: [driverId], references: [id], onDelete: Restrict)
+  tractorId   String
+  tractor     Tractor   @relation(fields: [tractorId], references: [id], onDelete: Restrict)
+  farmerId    String
+  farmer      Farmer    @relation(fields: [farmerId], references: [id], onDelete: Restrict)
+  acres       Int
+  totalAmount Int
+  status      JobStatus @default(CREATED)
+  payments    Payment[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([driverId, createdAt])
+  @@index([farmerId, createdAt])
+  @@index([status, createdAt])
+  @@map("jobs")
+}
+
+model Payment {
+  id                 String        @id @default(cuid())
+  jobId              String
+  job                Job           @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  merchantRequestId  String?
+  checkoutRequestId  String?       @unique
+  requestId          String        @unique
+  receiptNumber      String?       @unique
+  amount             Int
+  status             PaymentStatus @default(PENDING)
+  rawCallbackPayload Json?
+  callbackReceivedAt DateTime?
+  mismatchReason     String?
+  idempotencyKey     String        @unique
+  splits             Split[]
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  @@index([jobId, status])
+  @@map("payments")
+}
+
+model Split {
+  id              String       @id @default(cuid())
+  paymentId       String
+  payment         Payment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  partyId         String?
+  party           Party?       @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  partyRole       PartyRole
+  payoutReference String?
+  payoutStatus    PayoutStatus @default(PENDING)
+  amount          Int
+  payoutSnapshot  Json
+  idempotencyKey  String       @unique
+  payoutDetails   Json?
+  resultPayload   Json?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@unique([paymentId, partyRole])
+  @@index([paymentId, payoutStatus])
+  @@map("splits")
+}
+
+model PayoutDetailChangeRequest {
+  id                   String                   @id @default(cuid())
+  partyId              String
+  party                Party                    @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  oldDetails           Json
+  newDetails           Json
+  verificationCodeHash String
+  status               ChangeVerificationStatus @default(PENDING)
+  verifiedAt           DateTime?
+  expiresAt            DateTime
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+
+  @@index([partyId, status])
+  @@map("payout_detail_change_requests")
+}
+
+model MpesaRequestLog {
+  id          String   @id @default(cuid())
+  endpoint    String
+  method      String
+  path        String
+  queryParams Json?
+  pathParams  Json?
+  createdAt   DateTime @default(now())
+
+  @@map("mpesa_request_logs")
+}
