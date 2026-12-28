@@ -1,13 +1,16 @@
-import { Controller, ForbiddenException, Headers, HttpCode, HttpStatus, Param, Post, Req } from '@nestjs/common';
+import { Controller, ForbiddenException, Get, Headers, HttpCode, HttpStatus, Logger, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash, timingSafeEqual } from 'crypto';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PrismaService } from '../common/prisma.service';
 import { PaymentOrchestrationService } from './payment-orchestration.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @ApiTags('Payments')
 @Controller('payments')
 export class PaymentsController {
+  private readonly logger = new Logger(PaymentsController.name);
+
   constructor(
     private prisma: PrismaService,
     private orchestration: PaymentOrchestrationService,
@@ -22,8 +25,8 @@ export class PaymentsController {
       accepted = true;
     } else if (provided.startsWith('sha256=')) {
       const digest = createHash('sha256').update(JSON.stringify(req.body || {})).digest('hex');
-      const left = Buffer.from(provided.slice(7));
-      const right = Buffer.from(digest);
+      const left = Buffer.from(provided.slice(7), 'utf8');
+      const right = Buffer.from(digest, 'utf8');
       accepted = left.length === right.length && timingSafeEqual(left, right);
     }
     if (!accepted) throw new ForbiddenException('Invalid callback signature');
@@ -33,8 +36,37 @@ export class PaymentsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Receive and validate the M-Pesa STK callback' })
   async callback(@Req() req: any, @Headers() headers: Record<string, unknown>) {
-    this.verifyCallback(headers, req);
-    return this.orchestration.processStkCallback(req.body || {});
+    try {
+      this.verifyCallback(headers, req);
+      await this.orchestration.processStkCallback(req.body || {});
+    } catch (error) {
+      this.logger.error('Failed to process M-Pesa STK callback', error instanceof Error ? error.stack : String(error));
+    }
+    return { ResultCode: 0, ResultDesc: 'Accepted' };
+  }
+
+  @Get(':paymentId/status')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Get the authenticated user payment status' })
+  async status(@Param('paymentId') paymentId: string, @Req() req: any) {
+    const payment = await this.prisma.payment.findUnique({ where: { id: paymentId }, include: { job: true } });
+    if (!payment) return { status: 'FAILED', message: 'Payment not found', failureReason: 'PAYMENT_NOT_FOUND', receiptNumber: null, final: true };
+    const canonicalPartyId = req.user.partyId ?? req.user.sub;
+    if (payment.job.driverId !== canonicalPartyId) {
+      return { status: 'FAILED', message: 'Payment not found', failureReason: 'PAYMENT_NOT_FOUND', receiptNumber: null, final: true };
+    }
+    const finalStatuses = ['SUCCESS', 'FAILED', 'CANCELLED', 'TIMEOUT'];
+    return {
+      paymentId: payment.id,
+      status: payment.status,
+      message: payment.statusMessage,
+      failureReason: payment.failureReason,
+      resultCode: payment.resultCode,
+      receiptNumber: payment.receiptNumber,
+      expiresAt: payment.expiresAt,
+      completedAt: payment.completedAt,
+      final: finalStatuses.includes(payment.status),
+    };
   }
 
   @Post('callbacks/b2c-result/:splitId')

@@ -165,8 +165,8 @@ async function main() {
 
     await prisma.payment.upsert({
       where: { id: paymentId },
-      update: { jobId, merchantRequestId: `seed-merchant-request-${number}`, checkoutRequestId: `seed-checkout-request-${number}`, requestId: `seed-request-${number}`, receiptNumber: `SEED-QAA100${number}`, amount: total, expectedAmount: total, receivedAmount: total, status: 'SUCCESSFUL', rawCallbackPayload: { seed: true, resultCode: 0 }, callbackReceivedAt: now, mismatchReason: null, idempotencyKey: `seed-payment-job_seed_${number}`, createdAt: now },
-      create: { id: paymentId, jobId, merchantRequestId: `seed-merchant-request-${number}`, checkoutRequestId: `seed-checkout-request-${number}`, requestId: `seed-request-${number}`, receiptNumber: `SEED-QAA100${number}`, amount: total, expectedAmount: total, receivedAmount: total, status: 'SUCCESSFUL', rawCallbackPayload: { seed: true, resultCode: 0 }, callbackReceivedAt: now, idempotencyKey: `seed-payment-job_seed_${number}`, createdAt: now },
+      update: { jobId, merchantRequestId: `seed-merchant-request-${number}`, checkoutRequestId: `seed-checkout-request-${number}`, requestId: `seed-request-${number}`, receiptNumber: `SEED-QAA100${number}`, amount: total, expectedAmount: total, receivedAmount: total, status: 'SUCCESS', rawCallbackPayload: { seed: true, resultCode: 0 }, callbackReceivedAt: now, mismatchReason: null, idempotencyKey: `seed-payment-job_seed_${number}`, statusMessage: 'Payment succeeded', resultCode: 0, expiresAt: now, completedAt: now, createdAt: now },
+      create: { id: paymentId, jobId, merchantRequestId: `seed-merchant-request-${number}`, checkoutRequestId: `seed-checkout-request-${number}`, requestId: `seed-request-${number}`, receiptNumber: `SEED-QAA100${number}`, amount: total, expectedAmount: total, receivedAmount: total, status: 'SUCCESS', rawCallbackPayload: { seed: true, resultCode: 0 }, callbackReceivedAt: now, idempotencyKey: `seed-payment-job_seed_${number}`, statusMessage: 'Payment succeeded', resultCode: 0, expiresAt: now, completedAt: now, createdAt: now },
     });
 
     const shares: Array<[

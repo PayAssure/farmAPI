@@ -33,15 +33,18 @@ export class JobsController {
     @Headers('x-payassure-idempotency-key') headerIdempotencyKey: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
-    if (request.user.partyId !== body.driverId) throw new NotFoundException('Driver not found');
+    const driverId = body.driverId === request.user.sub ? request.user.partyId : body.driverId;
+    if (!driverId || request.user.partyId !== driverId) throw new NotFoundException('Driver not found');
     if (!Number.isInteger(body.acres) || body.acres < 1) throw new BadRequestException('Acres must be a positive integer');
+    const phone = body.farmerPhone.startsWith('254') ? body.farmerPhone : body.farmerPhone.replace(/^0/, '254');
+    if (!/^254\d{9}$/.test(phone)) throw new BadRequestException('Farmer phone must be a Kenyan number in 254XXXXXXXXX or 07XXXXXXXX format');
     const tractor = await this.prisma.tractor.findUnique({ where: { id: body.tractorId }, include: { ownerParty: true } });
     if (!tractor || tractor.status !== 'ACTIVE' || tractor.ownerParty.status !== 'ACTIVE' || tractor.ownerParty.approvalStatus !== 'APPROVED') {
       throw new BadRequestException('Tractor or owner is not approved');
     }
-    const assignment = await this.prisma.driverAssignment.findFirst({ where: { driverId: body.driverId, tractorId: body.tractorId, activeTo: null } });
+    const assignment = await this.prisma.driverAssignment.findFirst({ where: { driverId, tractorId: body.tractorId, activeTo: null } });
     if (!assignment) throw new BadRequestException('Driver is not assigned to tractor');
-    const farmer = await this.prisma.farmer.findUnique({ where: { phone: body.farmerPhone } });
+    const farmer = await this.prisma.farmer.findUnique({ where: { phone } });
     if (!farmer) throw new BadRequestException('Farmer is not registered');
 
     const rateCard = await this.prisma.rateCard.findFirst({ where: { serviceType: 'plowing', effectiveTo: null }, orderBy: { effectiveFrom: 'desc' } });
@@ -50,6 +53,7 @@ export class JobsController {
     if (sum !== rateCard.pricePerAcre) throw new BadRequestException('Rate card split does not add up to price per acre');
 
     const totalAmount = rateCard.pricePerAcre * body.acres;
+    if (!Number.isInteger(totalAmount) || totalAmount < 1) throw new BadRequestException('Amount must be a positive integer');
     const idempotencyKey = headerIdempotencyKey || body.idempotencyKey || null;
     if (idempotencyKey) {
       const existing = await this.prisma.job.findUnique({
@@ -58,7 +62,7 @@ export class JobsController {
       });
       if (existing) {
         if (
-          existing.driverId !== body.driverId ||
+          existing.driverId !== driverId ||
           existing.tractorId !== body.tractorId ||
           existing.farmerId !== farmer.id ||
           existing.acres !== body.acres ||
@@ -68,8 +72,9 @@ export class JobsController {
         }
         return {
           jobId: existing.id,
+          paymentId: existing.payments[0]?.id,
+          status: existing.payments[0]?.status || 'INITIATING',
           total: existing.totalAmount,
-          status: existing.status,
           duplicate: true,
         };
       }
@@ -80,7 +85,7 @@ export class JobsController {
       created = await this.prisma.$transaction(async (tx) => {
         const createdJob = await tx.job.create({
           data: {
-            driverId: body.driverId,
+            driverId,
             tractorId: body.tractorId,
             farmerId: farmer.id,
             acres: body.acres,
@@ -95,7 +100,9 @@ export class JobsController {
             amount: totalAmount,
             expectedAmount: totalAmount,
             idempotencyKey: `payment:${createdJob.id}`,
-            status: 'PENDING',
+            status: 'INITIATING',
+            statusMessage: 'Initiating M-Pesa payment.',
+            expiresAt: new Date(Date.now() + 5 * 60 * 1000),
           },
         });
         return { job: createdJob, payment: createdPayment };
@@ -104,7 +111,7 @@ export class JobsController {
       if (idempotencyKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const existing = await this.prisma.job.findUnique({ where: { idempotencyKey }, include: { payments: true } });
         if (existing) {
-          return { jobId: existing.id, total: existing.totalAmount, status: existing.status, duplicate: true };
+          return { jobId: existing.id, paymentId: existing.payments[0]?.id, total: existing.totalAmount, status: existing.payments[0]?.status || 'INITIATING', duplicate: true };
         }
       }
       throw error;
@@ -112,15 +119,38 @@ export class JobsController {
     const { job, payment } = created;
     const requestId = `job:${job.id}`;
 
+    void this.startStkPush(job.id, payment.id, phone, totalAmount, requestId);
+    return { jobId: job.id, paymentId: payment.id, total: totalAmount, status: 'INITIATING' };
+  }
+
+  private async startStkPush(jobId: string, paymentId: string, phone: string, amount: number, requestId: string) {
     try {
-      const response = await this.mpesa.stkPush(farmer.phone, totalAmount, job.id, requestId);
-      await this.prisma.payment.update({ where: { id: payment.id }, data: { merchantRequestId: String((response as any).MerchantRequestID || ''), checkoutRequestId: String((response as any).CheckoutRequestID || '') } });
-      await this.prisma.job.update({ where: { id: job.id }, data: { status: 'AWAITING_PAYMENT' } });
-      return { jobId: job.id, total: totalAmount, status: 'AWAITING_PAYMENT' };
+      const response = await this.mpesa.stkPush(phone, amount, jobId, requestId);
+      const merchantRequestId = String(response.MerchantRequestID || '');
+      const checkoutRequestId = String(response.CheckoutRequestID || '');
+      if (!merchantRequestId || !checkoutRequestId) throw new Error('M-Pesa did not return request IDs');
+      await this.prisma.payment.update({
+        where: { id: paymentId },
+        data: {
+          merchantRequestId,
+          checkoutRequestId,
+          status: 'PENDING',
+          statusMessage: 'M-Pesa prompt sent. Enter your PIN on your phone.',
+          resultCode: Number.isFinite(Number(response.ResponseCode)) ? Number(response.ResponseCode) : null,
+        },
+      });
+      await this.prisma.job.update({ where: { id: jobId }, data: { status: 'AWAITING_PAYMENT' } });
     } catch (error) {
-      await this.prisma.job.update({ where: { id: job.id }, data: { status: 'FAILED' } });
-      await this.prisma.payment.update({ where: { id: payment.id }, data: { status: 'FAILED' } });
-      throw error;
+      await this.prisma.job.update({ where: { id: jobId }, data: { status: 'FAILED' } });
+      await this.prisma.payment.update({
+        where: { id: paymentId },
+        data: {
+          status: 'FAILED',
+          failureReason: 'STK_REQUEST_FAILED',
+          statusMessage: 'M-Pesa could not initiate the payment.',
+          completedAt: new Date(),
+        },
+      });
     }
   }
 
@@ -158,11 +188,12 @@ export class JobsController {
     @Query('date') date: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
-    if (request.user.partyId !== driverId) throw new NotFoundException('Driver not found');
+    const canonicalDriverId = driverId === request.user.sub ? request.user.partyId : driverId;
+    if (!canonicalDriverId || request.user.partyId !== canonicalDriverId) throw new NotFoundException('Driver not found');
     const day = date ? new Date(`${date}T00:00:00.000Z`) : new Date();
     if (Number.isNaN(day.getTime())) throw new BadRequestException('Invalid date');
     const nextDay = new Date(day);
     nextDay.setUTCDate(nextDay.getUTCDate() + 1);
-    return this.prisma.job.findMany({ where: { driverId, createdAt: { gte: day, lt: nextDay } }, include: { payments: { include: { splits: true } } }, orderBy: { createdAt: 'desc' } });
+    return this.prisma.job.findMany({ where: { driverId: canonicalDriverId, createdAt: { gte: day, lt: nextDay } }, include: { payments: { include: { splits: true } } }, orderBy: { createdAt: 'desc' } });
   }
 }

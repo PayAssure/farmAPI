@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { PaymentStatus, Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 
@@ -15,6 +15,15 @@ interface StkCallbackBody {
       };
     };
   };
+}
+
+export function mapStkResult(resultCode: number) {
+  if (resultCode === 0) return { status: 'SUCCESS', failureReason: null, message: 'Payment succeeded' };
+  if (resultCode === 1032) return { status: 'CANCELLED', failureReason: 'CUSTOMER_CANCELLED', message: 'Payment cancelled by the customer.' };
+  if (resultCode === 1037) return { status: 'TIMEOUT', failureReason: 'PROMPT_TIMEOUT', message: 'The payment prompt timed out.' };
+  if (resultCode === 1) return { status: 'FAILED', failureReason: 'INSUFFICIENT_FUNDS', message: 'The payment failed because of insufficient funds.' };
+  if (resultCode === 2001) return { status: 'FAILED', failureReason: 'WRONG_PIN', message: 'The payment failed because of an incorrect PIN.' };
+  return { status: 'FAILED', failureReason: 'DARAJA_ERROR', message: 'The payment failed.' };
 }
 
 @Injectable()
@@ -72,19 +81,29 @@ export class PaymentOrchestrationService {
           },
         });
 
-        if (payment.status === 'SUCCESSFUL') {
-          return { success: true, status: 'SUCCESSFUL', duplicate: true };
+        if (['SUCCESS', 'FAILED', 'CANCELLED', 'TIMEOUT'].includes(payment.status)) {
+          return { success: payment.status === 'SUCCESS', status: payment.status, duplicate: true };
         }
 
         if (!Number.isInteger(resultCode) || resultCode !== 0) {
+          const mapped = mapStkResult(resultCode);
+          const status = mapped.status;
+          const failureReason = mapped.failureReason;
+          const message = mapped.failureReason === 'DARAJA_ERROR' && typeof callback?.ResultDesc === 'string'
+            ? callback.ResultDesc
+            : mapped.message;
           await tx.payment.update({
             where: { id: payment.id },
             data: {
-              status: 'FAILED',
+              status: status as PaymentStatus,
               receivedAmount: Number.isInteger(receivedAmount) ? receivedAmount : null,
               rawCallbackPayload: body as Prisma.InputJsonValue,
               callbackReceivedAt: new Date(),
               mismatchReason: 'STK collection failed',
+              failureReason,
+              statusMessage: message,
+              resultCode: Number.isInteger(resultCode) ? resultCode : null,
+              completedAt: new Date(),
             },
           });
           await tx.job.update({ where: { id: payment.jobId }, data: { status: 'FAILED' } });
@@ -99,7 +118,7 @@ export class PaymentOrchestrationService {
               },
             },
           });
-          return { success: false, status: 'FAILED' };
+          return { success: false, status };
         }
 
         if (!Number.isInteger(receivedAmount) || receivedAmount !== payment.amount) {
@@ -188,13 +207,16 @@ export class PaymentOrchestrationService {
         await tx.payment.update({
           where: { id: payment.id },
           data: {
-            status: 'SUCCESSFUL',
+            status: 'SUCCESS',
             expectedAmount: payment.amount,
             receivedAmount,
             receiptNumber: receiptNumber || undefined,
             rawCallbackPayload: body as Prisma.InputJsonValue,
             callbackReceivedAt: new Date(),
             mismatchReason: null,
+            statusMessage: 'Payment succeeded',
+            completedAt: new Date(),
+            resultCode: 0,
           },
         });
 

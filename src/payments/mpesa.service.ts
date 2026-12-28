@@ -61,6 +61,33 @@ export class MpesaService {
     return response.json() as Promise<Record<string, unknown>>;
   }
 
+  async stkPushQuery(checkoutRequestId: string) {
+    const token = await this.getAccessToken();
+    const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, '').slice(0, 14);
+    const shortcode = process.env.MPESA_SHORTCODE || '';
+    const passkey = process.env.MPESA_PASSKEY || '';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/mpesa/stkpushquery/v1/query`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          BusinessShortCode: shortcode,
+          Password: Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64'),
+          Timestamp: timestamp,
+          CheckoutRequestID: checkoutRequestId,
+        }),
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (!response.ok) throw new Error('M-Pesa STK push query failed');
+    return response.json() as Promise<Record<string, unknown>>;
+  }
+
   async b2c(phone: string, amount: number, splitId: string) {
     const token = await this.getAccessToken();
     const base = `${(process.env.MPESA_CALLBACK_URL || '').replace(/\/+$/, '')}/payments/callbacks`;

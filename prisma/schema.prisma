@@ -47,9 +47,13 @@ enum JobStatus {
 }
 
 enum PaymentStatus {
+  INITIATING
   PENDING
-  SUCCESSFUL
+  PROCESSING
+  SUCCESS
   FAILED
+  CANCELLED
+  TIMEOUT
 }
 
 enum PayoutStatus {
@@ -255,12 +259,17 @@ model Payment {
   amount             Int
   expectedAmount     Int?
   receivedAmount     Int?
-  status             PaymentStatus @default(PENDING)
+  status             PaymentStatus @default(INITIATING)
+  failureReason      String?
+  statusMessage      String?
+  resultCode         Int?
   rawCallbackPayload Json?
   callbackReceivedAt DateTime?
   mismatchReason     String?
   idempotencyKey     String        @unique
   splits             Split[]
+  expiresAt          DateTime?
+  completedAt        DateTime?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 

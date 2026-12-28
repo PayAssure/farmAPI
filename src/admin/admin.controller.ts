@@ -8,8 +8,7 @@ import { UserRole } from '@prisma/client';
 @ApiTags('Admin')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'A valid bearer access token is required.' })
-@UseGuards(JwtAuthGuard, AccountRolesGuard)
-@RequireAccountRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+@UseGuards(JwtAuthGuard)
 @Controller('admin')
 export class AdminController {
   constructor(private prisma: PrismaService) {}
@@ -21,6 +20,8 @@ export class AdminController {
   }
 
   @Patch('rate-card/:serviceType')
+  @UseGuards(AccountRolesGuard)
+  @RequireAccountRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Update a rate card as a dated replacement' })
   async updateRateCard(@Param('serviceType') serviceType: string, @Body() body: { pricePerAcre: number; tractorOwnerPerAcre: number; driverPerAcre: number; saccoPerAcre: number; aggregatorPerAcre: number; platformPerAcre: number }) {
     const values = [body.tractorOwnerPerAcre, body.driverPerAcre, body.saccoPerAcre, body.aggregatorPerAcre, body.platformPerAcre];
@@ -30,6 +31,8 @@ export class AdminController {
   }
 
   @Patch('fixed-parties/:id')
+  @UseGuards(AccountRolesGuard)
+  @RequireAccountRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Update aggregator or PayAssure fixed-party settings' })
   updateFixedParty(@Param('id') id: string, @Body() body: { name: string; phone: string; mpesaPayoutNumber: string }) {
     if (!['aggregator', 'platform'].includes(id)) throw new BadRequestException('Unknown fixed party');
@@ -37,16 +40,20 @@ export class AdminController {
   }
 
   @Get('jobs')
+  @UseGuards(AccountRolesGuard)
+  @RequireAccountRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'List jobs and their split lines with filters' })
   listJobs(@Query('status') status?: string) {
     return this.prisma.job.findMany({ where: status ? { status: status as any } : undefined, include: { payments: { include: { splits: true } } }, orderBy: { createdAt: 'desc' } });
   }
 
   @Get('reconciliation')
+  @UseGuards(AccountRolesGuard)
+  @RequireAccountRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Reconcile M-Pesa receipts, NCBA deposits and payouts' })
   async reconciliation() {
     const payments = await this.prisma.payment.findMany({ include: { job: true, splits: { include: { payout: true } } } });
-    const successfulPayments = payments.filter((payment) => payment.status === 'SUCCESSFUL');
+    const successfulPayments = payments.filter((payment) => payment.status === 'SUCCESS');
     const payoutTotal = successfulPayments.flatMap((payment) => payment.splits).filter((split) => split.payoutStatus === 'SUCCESSFUL' || split.payoutStatus === 'SUBMITTED').reduce((sum, split) => sum + split.amount, 0);
     const successfulPayoutAmount = successfulPayments.flatMap((payment) => payment.splits).filter((split) => split.payoutStatus === 'SUCCESSFUL').reduce((sum, split) => sum + split.amount, 0);
     const submittedPayoutAmount = successfulPayments.flatMap((payment) => payment.splits).filter((split) => split.payoutStatus === 'SUBMITTED').reduce((sum, split) => sum + split.amount, 0);

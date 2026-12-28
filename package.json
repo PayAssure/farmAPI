@@ -9,6 +9,7 @@
     "start": "npm run migrate:deploy && node dist/src/main.js",
     "test": "node --test -r ts-node/register src/**/*.spec.ts",
     "prisma:generate": "prisma generate",
+    "prisma:studio": "prisma studio",
     "migrate:deploy": "prisma migrate deploy",
     "prisma:migrate": "prisma migrate dev --name init",
     "prisma:seed": "ts-node prisma/seed.ts"

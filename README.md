@@ -13,6 +13,12 @@ npm run prisma:seed
 npm run dev
 ```
 
+Open the database in Prisma Studio:
+
+```sh
+npm run prisma:studio
+```
+
 Swagger UI: `http://localhost:3015/api`.
 Full API reference: [documentation/API.md](documentation/API.md).
 OpenAPI JSON: [documentation/openapi.json](documentation/openapi.json).

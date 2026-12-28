@@ -3,6 +3,7 @@ import { JobStatus, PartyRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 
 export interface AuthenticatedParty {
+  sub: string;
   partyId?: string | null;
   partyRole?: PartyRole | null;
 }
@@ -96,7 +97,7 @@ export class FarmReadService {
           partyRole: 'SACCO',
           payment: {
             is: {
-              status: 'SUCCESSFUL',
+              status: 'SUCCESS',
               job: { is: { createdAt: month, farmer: { is: { saccoId } } } },
             },
           },
@@ -189,7 +190,7 @@ export class FarmReadService {
           partyRole: 'TRACTOR_OWNER',
           payment: {
             is: {
-              status: 'SUCCESSFUL',
+              status: 'SUCCESS',
               job: { is: { createdAt: month, tractor: { is: { ownerPartyId: ownerId } } } },
             },
           },
@@ -206,7 +207,8 @@ export class FarmReadService {
   }
 
   async driverFarmers(driverId: string, user: AuthenticatedParty, search?: string) {
-    const driver = await this.requireActorParty(driverId, 'DRIVER', user);
+    const canonicalDriverId = this.canonicalPartyId(driverId, user);
+    const driver = await this.requireActorParty(canonicalDriverId, 'DRIVER', user);
     if (!driver.saccoId) throw new NotFoundException('SACCO not found');
     const farmers = await this.prisma.farmer.findMany({
       where: {
@@ -227,9 +229,10 @@ export class FarmReadService {
   }
 
   async driverTractors(driverId: string, user: AuthenticatedParty) {
-    await this.requireActorParty(driverId, 'DRIVER', user);
+    const canonicalDriverId = this.canonicalPartyId(driverId, user);
+    await this.requireActorParty(canonicalDriverId, 'DRIVER', user);
     const assignments = await this.prisma.driverAssignment.findMany({
-      where: { driverId, activeTo: null, tractor: { is: { status: 'ACTIVE' } } },
+      where: { driverId: canonicalDriverId, activeTo: null, tractor: { is: { status: 'ACTIVE' } } },
       include: { tractor: true },
       orderBy: { activeFrom: 'desc' },
     });
@@ -238,13 +241,18 @@ export class FarmReadService {
   }
 
   async driverJobs(driverId: string, user: AuthenticatedParty, date?: string) {
-    await this.requireActorParty(driverId, 'DRIVER', user);
+    const canonicalDriverId = this.canonicalPartyId(driverId, user);
+    await this.requireActorParty(canonicalDriverId, 'DRIVER', user);
     const jobs = await this.prisma.job.findMany({
-      where: { driverId, ...(date ? { createdAt: this.dateRange(date) } : {}) },
+      where: { driverId: canonicalDriverId, ...(date ? { createdAt: this.dateRange(date) } : {}) },
       include: jobInclude,
       orderBy: { createdAt: 'desc' },
     });
     return jobs.map((job) => this.toFarmJobResponse(job));
+  }
+
+  private canonicalPartyId(id: string, user: AuthenticatedParty) {
+    return id === user.sub ? user.partyId ?? id : id;
   }
 
   private async requireActorParty(id: string, role: PartyRole, user: AuthenticatedParty) {
