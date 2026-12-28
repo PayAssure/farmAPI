@@ -1,112 +1,124 @@
 import { Controller, ForbiddenException, Headers, HttpCode, HttpStatus, Param, Post, Req } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { createHash, timingSafeEqual } from 'crypto';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PrismaService } from '../common/prisma.service';
-import { MpesaService } from './mpesa.service';
+import { PaymentOrchestrationService } from './payment-orchestration.service';
 
 @ApiTags('Payments')
 @Controller('payments')
 export class PaymentsController {
-  constructor(private prisma: PrismaService, private mpesa: MpesaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private orchestration: PaymentOrchestrationService,
+  ) {}
 
-  private verifyCallback(headers: Record<string, unknown>) {
+  private verifyCallback(headers: Record<string, unknown>, req: any) {
     const expected = process.env.MPESA_CALLBACK_SIGNATURE;
-    if (expected && headers['x-payassure-signature'] !== expected) throw new ForbiddenException('Invalid callback signature');
+    if (!expected) return;
+    const provided = String(headers['x-payassure-signature'] || '');
+    let accepted = false;
+    if (provided === expected) {
+      accepted = true;
+    } else if (provided.startsWith('sha256=')) {
+      const digest = createHash('sha256').update(JSON.stringify(req.body || {})).digest('hex');
+      const left = Buffer.from(provided.slice(7));
+      const right = Buffer.from(digest);
+      accepted = left.length === right.length && timingSafeEqual(left, right);
+    }
+    if (!accepted) throw new ForbiddenException('Invalid callback signature');
   }
 
   @Post('callbacks/mpesa')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Receive and validate the M-Pesa STK callback' })
   async callback(@Req() req: any, @Headers() headers: Record<string, unknown>) {
-    this.verifyCallback(headers);
-    const body = req.body || {};
-    const result = body.Body?.stkCallback || {};
-    const metadata = result.CallbackMetadata?.Item || [];
-    const amountItem = metadata.find((item: any) => item.Name === 'Amount');
-    const receiptItem = metadata.find((item: any) => item.Name === 'MpesaReceiptNumber');
-    const checkoutRequestId = result.CheckoutRequestID;
-
-    const payment = await this.prisma.payment.findUnique({ where: { checkoutRequestId } });
-    if (!payment) return { success: true, acknowledged: true };
-
-    if (result.ResultCode !== 0) {
-      await this.prisma.payment.update({ where: { id: payment.id }, data: { status: 'FAILED', rawCallbackPayload: body, callbackReceivedAt: new Date() } });
-      await this.prisma.job.update({ where: { id: payment.jobId }, data: { status: 'FAILED' } });
-      return { success: false, status: 'FAILED' };
-    }
-
-    const receivedAmount = Number(amountItem?.Value || 0);
-    if (receivedAmount !== payment.amount) {
-      await this.prisma.payment.update({ where: { id: payment.id }, data: { status: 'FAILED', amount: receivedAmount, mismatchReason: 'M-Pesa amount did not match job total', rawCallbackPayload: body, callbackReceivedAt: new Date() } });
-      await this.prisma.job.update({ where: { id: payment.jobId }, data: { status: 'FAILED' } });
-      return { success: false, status: 'FAILED', mismatch: true };
-    }
-
-    await this.prisma.payment.update({ where: { id: payment.id }, data: { status: 'SUCCESSFUL', receiptNumber: String(receiptItem?.Value || ''), rawCallbackPayload: body, callbackReceivedAt: new Date() } });
-
-    const job = await this.prisma.job.findUnique({ where: { id: payment.jobId } });
-    if (!job) return { success: true, status: 'SUCCESSFUL' };
-
-    const rateCard = await this.prisma.rateCard.findFirst({ where: { serviceType: 'plowing', effectiveTo: null }, orderBy: { effectiveFrom: 'desc' } });
-    if (!rateCard) throw new Error('Plowing rate card is not configured');
-
-    const tractor = await this.prisma.tractor.findUnique({ where: { id: job.tractorId } });
-    const farmer = await this.prisma.farmer.findUnique({ where: { id: job.farmerId } });
-    if (!tractor || !farmer) throw new Error('Job parties are incomplete');
-
-    const owner = await this.prisma.party.findUnique({ where: { id: tractor.ownerPartyId } });
-    const driver = await this.prisma.party.findUnique({ where: { id: job.driverId } });
-    const sacco = await this.prisma.party.findUnique({ where: { id: farmer.saccoId } });
-    const aggregator = await this.prisma.fixedPartySetting.findUnique({ where: { id: 'aggregator' } });
-    const platform = await this.prisma.fixedPartySetting.findUnique({ where: { id: 'platform' } });
-
-    const shares = [
-      { role: 'TRACTOR_OWNER' as const, partyId: owner?.id, party: owner, amount: rateCard.tractorOwnerPerAcre * job.acres },
-      { role: 'DRIVER' as const, partyId: driver?.id, party: driver, amount: rateCard.driverPerAcre * job.acres },
-      { role: 'SACCO' as const, partyId: sacco?.id, party: sacco, amount: rateCard.saccoPerAcre * job.acres },
-      { role: 'AGGREGATOR' as const, partyId: null, party: aggregator, amount: rateCard.aggregatorPerAcre * job.acres },
-      { role: 'PLATFORM' as const, partyId: null, party: platform, amount: rateCard.platformPerAcre * job.acres },
-    ];
-    if (shares.reduce((sum, share) => sum + share.amount, 0) !== job.totalAmount) {
-      await this.prisma.job.update({ where: { id: job.id }, data: { status: 'FAILED' } });
-      await this.prisma.payment.update({ where: { id: payment.id }, data: { mismatchReason: 'Split did not add up to job total' } });
-      throw new Error('Split amount mismatch');
-    }
-
-    for (const share of shares) {
-      const split = await this.prisma.split.upsert({
-        where: { idempotencyKey: `split:${payment.id}:${share.role}` },
-        update: {},
-        create: {
-          paymentId: payment.id,
-          partyId: share.partyId,
-          partyRole: share.role,
-          amount: share.amount,
-          idempotencyKey: `split:${payment.id}:${share.role}`,
-          payoutSnapshot: { role: share.role, phone: share.party?.mpesaPayoutNumber || share.party?.phone || null, amount: share.amount },
-        },
-      });
-      if (share.role === 'AGGREGATOR' || share.role === 'PLATFORM') {
-        await this.prisma.split.update({ where: { id: split.id }, data: { payoutStatus: 'SUCCESSFUL', payoutReference: `farm:${payment.id}:${share.role}` } });
-      } else if (share.party?.mpesaPayoutNumber) {
-        const payout = await this.mpesa.b2c(share.party.mpesaPayoutNumber, share.amount, split.id);
-        await this.prisma.split.update({ where: { id: split.id }, data: { payoutStatus: 'SUBMITTED', payoutReference: String((payout as any).ConversationID || split.id), payoutDetails: payout as any } });
-      }
-    }
-
-    await this.prisma.job.update({ where: { id: job.id }, data: { status: 'SPLIT_COMPLETED' } });
-    return { success: true, status: 'SPLIT_COMPLETED' };
+    this.verifyCallback(headers, req);
+    return this.orchestration.processStkCallback(req.body || {});
   }
 
   @Post('callbacks/b2c-result/:splitId')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Record an M-Pesa B2C payout result' })
   async b2cCallback(@Param('splitId') splitId: string, @Req() req: any, @Headers() headers: Record<string, unknown>) {
-    this.verifyCallback(headers);
-    const split = await this.prisma.split.findUnique({ where: { id: splitId } });
-    if (!split) return { success: true, acknowledged: true };
+    this.verifyCallback(headers, req);
+    const payout = await this.prisma.payout.findUnique({
+      where: { splitId },
+      include: { split: true },
+    });
+    if (!payout) return { success: true, acknowledged: true };
     const result = req.body?.Result || req.body?.result || {};
-    const failed = Number(result.ResultCode ?? 0) !== 0;
-    await this.prisma.split.update({ where: { id: split.id }, data: { payoutStatus: failed ? 'FAILED' : 'SUCCESSFUL', resultPayload: req.body, payoutReference: String(result.ConversationID || result.OriginatorConversationID || split.payoutReference || split.id) } });
+    const resultCode = Number(result.ResultCode);
+    const conversationId = String(result.ConversationID || result.OriginatorConversationID || '');
+    const eventKey = `b2c-result:${splitId}:${conversationId}:${Number.isInteger(resultCode) ? resultCode : 'missing'}`;
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.callbackEvent.create({
+          data: {
+            eventKey,
+            type: 'B2C_RESULT',
+            payoutId: payout.id,
+            payload: req.body as Prisma.InputJsonValue,
+          },
+        });
+        if (payout.status === 'SUCCESSFUL' || payout.status === 'FAILED') {
+          return;
+        }
+        const status = Number.isInteger(resultCode) && resultCode === 0 ? 'SUCCESSFUL' : 'FAILED';
+        await tx.payout.update({
+          where: { id: payout.id },
+          data: {
+            status,
+            providerConversationId: conversationId || payout.providerConversationId || undefined,
+            providerOriginatorId: String(result.OriginatorConversationID || payout.providerOriginatorId || '') || undefined,
+            resultPayload: req.body,
+          },
+        });
+        await tx.split.update({
+          where: { id: splitId },
+          data: {
+            payoutStatus: status,
+            payoutReference: conversationId || payout.providerConversationId || splitId,
+            resultPayload: req.body,
+          },
+        });
+        if (status === 'SUCCESSFUL') {
+          await tx.ledgerEntry.createMany({
+            data: [
+              {
+                paymentId: payout.split.paymentId,
+                splitId,
+                payoutId: payout.id,
+                partyRole: payout.split.partyRole,
+                entryType: 'B2C_DISBURSEMENT',
+                account: 'PAYMENT_SETTLEMENT',
+                direction: 'DEBIT',
+                amount: payout.amount,
+                sourceReference: `B2C:${conversationId || payout.providerConversationId || splitId}`,
+                correlationId: payout.split.paymentId,
+              },
+              {
+                paymentId: payout.split.paymentId,
+                splitId,
+                payoutId: payout.id,
+                partyRole: payout.split.partyRole,
+                entryType: 'B2C_DISBURSEMENT',
+                account: 'RECIPIENT_PAYOUT',
+                direction: 'CREDIT',
+                amount: payout.amount,
+                sourceReference: `B2C:${conversationId || payout.providerConversationId || splitId}`,
+                correlationId: payout.split.paymentId,
+              },
+            ],
+          });
+        }
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return { success: true, acknowledged: true, duplicate: true };
+      }
+      throw error;
+    }
     return { success: true, acknowledged: true };
   }
 
@@ -114,6 +126,56 @@ export class PaymentsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Record an M-Pesa B2C payout timeout' })
   async b2cTimeout(@Param('splitId') splitId: string, @Req() req: any, @Headers() headers: Record<string, unknown>) {
-    return this.b2cCallback(splitId, req, headers);
+    this.verifyCallback(headers, req);
+    const payout = await this.prisma.payout.findUnique({ where: { splitId } });
+    if (!payout) return { success: true, acknowledged: true };
+    const result = req.body?.Result || req.body?.result || {};
+    const conversationId = String(result.ConversationID || result.OriginatorConversationID || payout.providerConversationId || '');
+    const eventKey = `b2c-timeout:${splitId}:${conversationId}:${createHash('sha256').update(JSON.stringify(req.body || {})).digest('hex')}`;
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.callbackEvent.create({
+          data: {
+            eventKey,
+            type: 'B2C_TIMEOUT',
+            payoutId: payout.id,
+            payload: req.body as Prisma.InputJsonValue,
+          },
+        });
+        if (payout.status === 'SUCCESSFUL' || payout.status === 'FAILED') {
+          return;
+        }
+        await tx.payout.update({
+          where: { id: payout.id },
+          data: {
+            status: 'TIMEOUT',
+            providerConversationId: conversationId || payout.providerConversationId || undefined,
+            resultPayload: req.body,
+          },
+        });
+        await tx.split.update({
+          where: { id: splitId },
+          data: {
+            payoutStatus: 'TIMEOUT',
+            payoutReference: conversationId || payout.providerConversationId || splitId,
+            resultPayload: req.body,
+          },
+        });
+        await tx.reconciliationDiscrepancy.create({
+          data: {
+            splitId,
+            payoutId: payout.id,
+            type: 'B2C_TIMEOUT',
+            details: { requiresManualReview: true },
+          },
+        });
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return { success: true, acknowledged: true, duplicate: true };
+      }
+      throw error;
+    }
+    return { success: true, acknowledged: true, status: 'TIMEOUT' };
   }
 }

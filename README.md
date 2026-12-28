@@ -54,6 +54,7 @@ The login implementation accepts email and password. Seeded accounts have the ac
 | DRIVER | `driver2@payassure.farm` | `DriverPass123!` | active |
 
 The seed aborts before making changes if any demo user or its Party link already exists. Demo credentials are development-only and must be removed or rotated before production.
+Full login credentials and linked Party details: [documentation/SEEDED_USER_CREDENTIALS.md](documentation/SEEDED_USER_CREDENTIALS.md).
 
 ## Tests
 

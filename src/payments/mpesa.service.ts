@@ -10,7 +10,17 @@ export class MpesaService {
 
   async getAccessToken(): Promise<string> {
     const credentials = Buffer.from(`${process.env.MPESA_CONSUMER_KEY || ''}:${process.env.MPESA_CONSUMER_SECRET || ''}`).toString('base64');
-    const response = await fetch(`${this.baseUrl}/oauth/v1/generate?grant_type=client_credentials`, { headers: { Authorization: `Basic ${credentials}` } });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
+        headers: { Authorization: `Basic ${credentials}` },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
     if (!response.ok) throw new Error('M-Pesa authentication failed');
     const data = await response.json() as { access_token: string };
     return data.access_token;
@@ -22,9 +32,14 @@ export class MpesaService {
     const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, '').slice(0, 14);
     const shortcode = process.env.MPESA_SHORTCODE || '';
     const passkey = process.env.MPESA_PASSKEY || '';
-    const response = await fetch(`${this.baseUrl}/mpesa/stkpush/v1/processrequest`, {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/mpesa/stkpush/v1/processrequest`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         BusinessShortCode: shortcode,
         Password: Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64'),
@@ -38,7 +53,10 @@ export class MpesaService {
         AccountReference: accountReference,
         TransactionDesc: 'PayAssure Farm payment',
       }),
-    });
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
     if (!response.ok) throw new Error('M-Pesa STK push failed');
     return response.json() as Promise<Record<string, unknown>>;
   }
@@ -46,9 +64,14 @@ export class MpesaService {
   async b2c(phone: string, amount: number, splitId: string) {
     const token = await this.getAccessToken();
     const base = `${(process.env.MPESA_CALLBACK_URL || '').replace(/\/+$/, '')}/payments/callbacks`;
-    const response = await fetch(`${this.baseUrl}/mpesa/b2c/v1/paymentrequest`, {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/mpesa/b2c/v1/paymentrequest`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         InitiatorName: process.env.MPESA_INITIATOR_NAME,
         SecurityCredential: process.env.MPESA_INITIATOR_PASSWORD,
@@ -58,10 +81,13 @@ export class MpesaService {
         PartyB: phone,
         Remarks: 'PayAssure Farm settlement',
         Occasion: splitId,
-        QueueTimeOutURL: `${base}/b2c-result/${splitId}`,
+        QueueTimeOutURL: `${base}/b2c-timeout/${splitId}`,
         ResultURL: `${base}/b2c-result/${splitId}`,
       }),
-    });
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
     if (!response.ok) throw new Error('M-Pesa B2C payout failed');
     return response.json() as Promise<Record<string, unknown>>;
   }

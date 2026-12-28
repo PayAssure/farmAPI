@@ -18,8 +18,10 @@ PayAssure Farm API handles M-Pesa payment flows for tractor plowing jobs. A driv
 4. The API sends an M-Pesa STK push to the farmer.
 5. Safaricom calls the M-Pesa callback endpoint.
 6. The API verifies the callback amount equals the job total.
-7. If matched, PayAssure dispatches M-Pesa B2C payouts to the owner, driver and sacco. Aggregator and PayAssure amounts are recorded as completed fixed-party splits.
-8. Safaricom B2C result and timeout callbacks update each split.
+7. If matched, PayAssure atomically records the payment, five allocations, ledger entries and durable payout instructions.
+8. A PostgreSQL-backed worker dispatches M-Pesa B2C payouts to the owner, driver and SACCO separately from the STK callback.
+9. Aggregator and PayAssure amounts remain internal allocations and are not falsely marked as successful external transfers.
+10. Safaricom B2C result and timeout callbacks update each payout independently.
 
 ## Authentication
 
@@ -69,6 +71,7 @@ Run `npm run prisma:seed` after applying migrations. It creates the demo Party r
 | DRIVER | `driver2@payassure.farm` | `DriverPass123!` | active |
 
 All seeded users have the account role `USER` and are connected to the corresponding Party through `User.partyId`. The Party records carry the business role and owner/SACCO relationship. These credentials are for development only.
+Full credentials and Party IDs: [Seeded user credentials](SEEDED_USER_CREDENTIALS.md).
 
 ## Register
 
@@ -112,15 +115,133 @@ Success `200`:
 
 ```json
 {
-  "accessToken": "<JWT>"
+  "accessToken": "<JWT>",
+  "expiresIn": 3600,
+  "mustChangePassword": false,
+  "user": {
+    "id": "user_sacco_seed",
+    "name": "Demo Sacco",
+    "role": "SACCO",
+    "status": "ACTIVE",
+    "partyId": "party_sacco_seed",
+    "ownerStatus": null,
+    "home": "sacco"
+  }
 }
 ```
 
-Invalid credentials return `401 Unauthorized`.
+The `user.role` is the linked Party role where one exists; `User.role` remains the account permission role. Invalid credentials return `401 Unauthorized`; inactive accounts return `403 Forbidden`.
+
+## Forgot password
+
+Configure `SMTP_HOST`, `SMTP_PORT`, and `EMAIL_FROM` to enable password reset email. `SMTP_SECURE` defaults to false; set it to `true` for TLS. `SMTP_USER` and `SMTP_PASSWORD` are optional, but must both be supplied when SMTP authentication is required. The app continues to start without SMTP configuration, but password reset requests return `503 Service Unavailable` until mail is configured.
+
+`POST /auth/forgot-password` is public and accepts an email:
+
+```json
+{
+  "email": "user@example.com"
+}
+```
+
+Success `200`:
+
+```json
+{
+  "message": "If the account exists, a password reset code has been sent."
+}
+```
+
+The same success response is returned for unknown or inactive accounts to avoid exposing account existence. A cryptographically generated six-digit OTP is emailed to active accounts, expires after 10 minutes, and is accepted once. Requests are limited to one OTP per account per minute; requesting a new OTP invalidates the previous one. After five incorrect OTP attempts, the code is invalidated. Delivery/configuration failures return `503`.
+
+## Reset password
+
+`POST /auth/reset-password` is public. It accepts the account email, six-digit OTP, and a new password of at least 8 characters:
+
+```json
+{
+  "email": "user@example.com",
+  "otp": "123456",
+  "newPassword": "NewStrongPass123!"
+}
+```
+
+Success `200`:
+
+```json
+{
+  "message": "Password reset successfully. Please log in with your new password."
+}
+```
+
+Invalid, expired, previously used, or exhausted OTPs return `401 Unauthorized` with a generic message. A successful reset hashes the new password, clears `mustChangePassword`, and revokes all active access tokens. Log in again with the new password.
+
+## Logout
+
+`POST /auth/logout` requires a Bearer access token and returns HTTP `200`:
+
+```json
+{
+  "message": "Logged out successfully"
+}
+```
+
+Logout revokes all active access tokens for the account, including tokens on other devices. Requests made with a revoked token return `401 Unauthorized`; log in again to continue.
+
+## Change password
+
+`POST /auth/change-password` requires a Bearer access token. The new password must contain at least 8 characters and must differ from the current password.
+
+Request:
+
+```json
+{
+  "currentPassword": "CurrentPass123!",
+  "newPassword": "NewStrongPass123!"
+}
+```
+
+Success `200`:
+
+```json
+{
+  "message": "Password changed successfully. Please log in again."
+}
+```
+
+The API verifies the current password, stores the new password as a bcrypt hash, clears `mustChangePassword`, and revokes all active access tokens. Log in again with the new password. An incorrect current password or revoked token returns `401`; a too-short or unchanged password returns `400`.
+
+## Get the authenticated profile
+
+`GET /auth/me` requires a Bearer access token and returns the account identity and linked SACCO, tractor owner or driver profile. Profile fields are read from the authenticated account and its linked Party; the request does not accept a Party ID.
+
+Success `200`:
+
+```json
+{
+  "id": "user_owner_seed",
+  "username": "demo-owner",
+  "email": "owner@payassure.farm",
+  "name": "Demo Tractor Owner 1",
+  "role": "TRACTOR_OWNER",
+  "status": "ACTIVE",
+  "partyId": "party_owner_seed_1",
+  "ownerStatus": "APPROVED",
+  "home": "owner",
+  "phone": "254700000021",
+  "nationalId": "SEED-OWNER-1",
+  "payoutNumber": "254700000021",
+  "mustChangePassword": false
+}
+```
+
+`nationalId` is `null` when it has not been provided. `ownerStatus` is `null` for drivers and SACCOs. The response never includes password hashes or password-reset tokens.
+
+Errors: `401` missing, invalid or revoked token; `403` account has no eligible Party role; `404` linked Party profile is unavailable or differs from the authenticated session.
 
 ## Using Bearer authentication
 
-In Swagger UI, select **Authorize** and enter the login response's access token. The Jobs, Parties and Admin endpoints require `Authorization: Bearer <accessToken>`. Registration and login are public. M-Pesa callback endpoints are machine-to-machine and remain public; they use callback signature validation when configured.
+In Swagger UI, select **Authorize** and enter the login response's access token. The Profile, Jobs, Parties and Admin endpoints require `Authorization: Bearer <accessToken>`. Registration and login are public. M-Pesa callback endpoints are machine-to-machine and remain public; they use callback signature validation when configured.
 
 # Jobs
 
@@ -195,8 +316,8 @@ Success `200`:
         { "partyRole": "TRACTOR_OWNER", "amount": 9300, "payoutStatus": "SUBMITTED" },
         { "partyRole": "DRIVER", "amount": 600, "payoutStatus": "SUBMITTED" },
         { "partyRole": "SACCO", "amount": 300, "payoutStatus": "SUBMITTED" },
-        { "partyRole": "AGGREGATOR", "amount": 150, "payoutStatus": "SUCCESSFUL" },
-        { "partyRole": "PLATFORM", "amount": 150, "payoutStatus": "SUCCESSFUL" }
+        { "partyRole": "AGGREGATOR", "amount": 150, "payoutStatus": "PENDING" },
+        { "partyRole": "PLATFORM", "amount": 150, "payoutStatus": "PENDING" }
       ]
     }
   ]
@@ -515,6 +636,79 @@ Success `201`:
 
 Errors: `400` invalid phone or sacco, `404` sacco not found, `409` farmer phone already registered, `500` database failure.
 
+# Farm app integration endpoints
+
+These endpoints require a bearer token whose linked Party role and ID match the route. A different Party ID returns `404`; the wrong Party role returns `403`. Query filters are applied to database records. Successful empty lists return `[]`; dashboard zeroes are computed from records, never substituted for an error.
+
+## SACCO endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /saccos/{saccoId}/farmers?search={optional}` | Lists active farmers linked to the authenticated SACCO. Search matches name or phone. |
+| `GET /saccos/{saccoId}/owners` | Lists owners linked to the SACCO, including approval status. |
+| `GET /saccos/{saccoId}/jobs?date={YYYY-MM-DD}&status={optional}` | Lists the SACCO's jobs, with optional UTC day and job-status filters. |
+| `GET /saccos/{saccoId}/dashboard` | Counts active farmers, approved/pending owners and jobs created in the current UTC month; sums recorded SACCO splits for successful payments. |
+
+Farmer response:
+
+```json
+{
+  "id": "farmer_seed_1",
+  "saccoId": "party_sacco_seed",
+  "name": "Demo Farmer 1",
+  "phone": "254700000110",
+  "location": "Nakuru",
+  "nationalId": "SEED-FARMER-1",
+  "active": true
+}
+```
+
+Owner response uses `id`, `name`, `phone`, `nationalId`, `payoutNumber`, `saccoId` and `status` (`APPROVED`, `PENDING` or `REJECTED`).
+
+Dashboard response:
+
+```json
+{
+  "farmers": 5,
+  "approvedOwners": 1,
+  "pendingOwners": 1,
+  "jobsThisMonth": 5,
+  "earningsThisMonth": 1500
+}
+```
+
+## Tractor-owner endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /owners/{ownerId}/tractors` | Lists the owner's tractors. |
+| `GET /owners/{ownerId}/drivers` | Lists distinct drivers with active assignments for the owner. |
+| `GET /owners/{ownerId}/jobs?tractorId={optional}&driverId={optional}&date={YYYY-MM-DD}&status={optional}` | Lists jobs for the owner's tractors with optional filters. |
+| `GET /owners/{ownerId}/dashboard` | Counts active tractors, distinct active assigned drivers and current-UTC-month jobs; sums recorded tractor-owner splits for successful payments. |
+
+Tractor responses use `id`, `ownerId`, `registrationPlate`, `make`, `model`, `year`, `nickname`, `notes` and `active`. Driver responses use `id`, `ownerId`, `name`, `phone`, `nationalId`, `licenceNumber`, `payoutNumber`, `tractorId`, `active` and `mustChangePassword`.
+
+Owner dashboard response:
+
+```json
+{
+  "tractors": 2,
+  "drivers": 2,
+  "jobsThisMonth": 5,
+  "earningsThisMonth": 46500
+}
+```
+
+## Driver endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /drivers/{driverId}/farmers?search={optional}` | Lists active farmers linked to the driver's SACCO, optionally searched by name or phone. |
+| `GET /drivers/{driverId}/tractors` | Lists distinct active tractors currently assigned to the driver. |
+| `GET /jobs/driver/{driverId}?date={YYYY-MM-DD}` | Lists that driver's jobs for the UTC day; this existing route returns the persisted job/payment/split data. |
+
+SACCO and owner job-list responses include `id`, `farmerId`, `farmerName`, `saccoId`, `ownerId`, `driverId`, `tractorId`, `acres`, `status`, `total`, `totalAmount`, `split` and UTC `createdAt`. The split object contains whole-KSh totals for `tractorOwner`, `driver`, `sacco`, `aggregator` and `payAssure`.
+
 # Payments
 
 ## M-Pesa STK callback
@@ -620,7 +814,7 @@ Errors: `403` invalid callback signature, `500` database failure.
 
 `POST /payments/callbacks/b2c-timeout/{splitId}`
 
-Records a timeout result for the split. It follows the same idempotent callback behavior as the result endpoint.
+Records an unresolved timeout result for the split. It does not infer success or failure and creates an open reconciliation discrepancy.
 
 Request:
 
@@ -749,7 +943,7 @@ Errors: `400` invalid status filter, `500` database failure.
 
 `GET /admin/reconciliation`
 
-Compares successful M-Pesa receipts, NCBA deposit totals and recorded payout totals.
+Provides collection totals, allocation totals, submitted and successful actual payout totals, payout-state counts and open reconciliation discrepancies.
 
 Success `200`:
 
@@ -759,7 +953,16 @@ Success `200`:
   "mpesaAmount": 10500,
   "ncbaDeposits": 1,
   "ncbaAmount": 10500,
-  "payouts": 10500
+  "allocations": 10500,
+  "allocationMismatch": 0,
+  "successfulPayoutAmount": 10200,
+  "submittedPayoutAmount": 0,
+  "payouts": 10200,
+  "payoutStatusCounts": {
+    "SUCCESSFUL": 3
+  },
+  "successfulWithoutAllocations": 0,
+  "openDiscrepancies": []
 }
 ```
 
@@ -769,8 +972,13 @@ Errors: `500` database failure.
 
 - Every payment has an idempotency key based on the job.
 - Every split has an idempotency key based on payment ID and party role.
-- Every M-Pesa callback is safe to replay; checkout and callback identifiers are checked before processing.
-- Payout callbacks update existing split records rather than creating duplicate payouts.
+- Jobs accept `X-PayAssure-Idempotency-Key` or an optional request `idempotencyKey`; repeated matching requests are acknowledged instead of duplicated.
+- Every M-Pesa callback is safe to replay; checkout and callback event identifiers are checked before processing.
+- STK callback amount mismatches preserve the original expected amount and separate `receivedAmount`.
+- Payout callbacks update existing payout and split records rather than creating duplicate payouts.
+- Payout state includes `PENDING`, `QUEUED`, `PROCESSING`, `SUBMITTED`, `SUCCESSFUL`, `FAILED`, `TIMEOUT` and `REQUIRES_REVIEW`.
+- PostgreSQL payout workers claim queued instructions with a lease and recover abandoned work.
+- A timeout remains unresolved and is never automatically converted to success or failure.
 - Payout details are snapshotted on each split so old payments remain traceable after party profile changes.
 - Payout detail changes require SMS verification and only take effect after verification.
 - Failed payments and payouts are recorded; retry and recovery logic is not implemented.

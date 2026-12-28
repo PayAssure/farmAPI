@@ -1,15 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { PrismaService } from '../common/prisma.service';
 
 interface JwtPayload {
   sub: string;
   role: string;
+  partyId?: string | null;
+  partyRole?: string | null;
+  status?: string;
+  tokenVersion: number;
 }
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor() {
+  constructor(private readonly prisma: PrismaService) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
@@ -17,7 +22,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  validate(payload: JwtPayload) {
+  async validate(payload: JwtPayload) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: { isActive: true, refreshTokenVersion: true },
+    });
+    if (!user) {
+      throw new UnauthorizedException('Invalid or revoked access token');
+    }
+    if (!user.isActive) throw new ForbiddenException('Account is inactive');
+    if (payload.tokenVersion !== user.refreshTokenVersion) {
+      throw new UnauthorizedException('Invalid or revoked access token');
+    }
     return payload;
   }
 }

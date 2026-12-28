@@ -2,11 +2,14 @@ import { BadRequestException, Body, Controller, Get, Param, Patch, Query, UseGua
 import { ApiBearerAuth, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PrismaService } from '../common/prisma.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AccountRolesGuard, RequireAccountRoles } from '../auth/account-roles.guard';
+import { UserRole } from '@prisma/client';
 
 @ApiTags('Admin')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'A valid bearer access token is required.' })
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, AccountRolesGuard)
+@RequireAccountRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @Controller('admin')
 export class AdminController {
   constructor(private prisma: PrismaService) {}
@@ -42,9 +45,42 @@ export class AdminController {
   @Get('reconciliation')
   @ApiOperation({ summary: 'Reconcile M-Pesa receipts, NCBA deposits and payouts' })
   async reconciliation() {
-    const payments = await this.prisma.payment.findMany({ include: { job: true, splits: true } });
+    const payments = await this.prisma.payment.findMany({ include: { job: true, splits: { include: { payout: true } } } });
     const successfulPayments = payments.filter((payment) => payment.status === 'SUCCESSFUL');
     const payoutTotal = successfulPayments.flatMap((payment) => payment.splits).filter((split) => split.payoutStatus === 'SUCCESSFUL' || split.payoutStatus === 'SUBMITTED').reduce((sum, split) => sum + split.amount, 0);
-    return { mpesaReceipts: successfulPayments.length, mpesaAmount: successfulPayments.reduce((sum, payment) => sum + payment.amount, 0), ncbaDeposits: successfulPayments.length, ncbaAmount: successfulPayments.reduce((sum, payment) => sum + payment.amount, 0), payouts: payoutTotal };
+    const successfulPayoutAmount = successfulPayments.flatMap((payment) => payment.splits).filter((split) => split.payoutStatus === 'SUCCESSFUL').reduce((sum, split) => sum + split.amount, 0);
+    const submittedPayoutAmount = successfulPayments.flatMap((payment) => payment.splits).filter((split) => split.payoutStatus === 'SUBMITTED').reduce((sum, split) => sum + split.amount, 0);
+    const successfulWithoutAllocations = successfulPayments.filter((payment) => payment.splits.length === 0).length;
+    const collectedAmount = successfulPayments.reduce((sum, payment) => sum + payment.amount, 0);
+    const allocatedAmount = successfulPayments.flatMap((payment) => payment.splits).reduce((sum, split) => sum + split.amount, 0);
+    const allocationMismatch = collectedAmount - allocatedAmount;
+
+    const payoutStatusCounts = await this.prisma.payout.groupBy({
+      by: ['status'],
+      _count: { _all: true },
+    });
+    const openDiscrepancies = await this.prisma.reconciliationDiscrepancy.findMany({
+      where: { status: 'OPEN' },
+      orderBy: { detectedAt: 'desc' },
+      take: 100,
+    });
+
+    return {
+      mpesaReceipts: successfulPayments.length,
+      mpesaAmount: collectedAmount,
+      ncbaDeposits: successfulPayments.length,
+      ncbaAmount: collectedAmount,
+      allocations: allocatedAmount,
+      allocationMismatch,
+      successfulPayoutAmount,
+      submittedPayoutAmount,
+      payouts: payoutTotal,
+      payoutStatusCounts: payoutStatusCounts.reduce<Record<string, number>>((counts, row) => {
+        counts[row.status] = row._count._all;
+        return counts;
+      }, {}),
+      successfulWithoutAllocations,
+      openDiscrepancies,
+    };
   }
 }

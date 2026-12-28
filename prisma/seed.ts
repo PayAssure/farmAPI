@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -30,7 +30,8 @@ async function main() {
     return;
   }
 
-  const now = new Date('2026-12-26T12:00:00.000Z');
+  const now = new Date();
+  const tokenExpiresAt = new Date(Date.UTC(now.getUTCFullYear() + 1, now.getUTCMonth(), now.getUTCDate()));
 
   const fixedParties = [
     ['aggregator', 'Demo Aggregator', process.env.AGGREGATOR_PHONE || '254700000005', process.env.AGGREGATOR_MPESA_NUMBER || '254700000005'],
@@ -74,16 +75,16 @@ async function main() {
   for (let i = 1; i <= 2; i++) {
     await prisma.party.upsert({
       where: { id: `party_owner_seed_${i}` },
-      update: { role: 'TRACTOR_OWNER', name: `Demo Tractor Owner ${i}`, phone: `2547000000${20 + i}`, mpesaPayoutNumber: `2547000000${20 + i}`, status: i === 1 ? 'ACTIVE' : 'PENDING', approvalStatus: i === 1 ? 'APPROVED' : 'PENDING', saccoId: 'party_sacco_seed' },
-      create: { id: `party_owner_seed_${i}`, role: 'TRACTOR_OWNER', name: `Demo Tractor Owner ${i}`, phone: `2547000000${20 + i}`, mpesaPayoutNumber: `2547000000${20 + i}`, status: i === 1 ? 'ACTIVE' : 'PENDING', approvalStatus: i === 1 ? 'APPROVED' : 'PENDING', saccoId: 'party_sacco_seed' },
+      update: { role: 'TRACTOR_OWNER', name: `Demo Tractor Owner ${i}`, phone: `2547000000${20 + i}`, mpesaPayoutNumber: `2547000000${20 + i}`, nationalIdNumber: `SEED-OWNER-${i}`, status: i === 1 ? 'ACTIVE' : 'PENDING', approvalStatus: i === 1 ? 'APPROVED' : 'PENDING', saccoId: 'party_sacco_seed' },
+      create: { id: `party_owner_seed_${i}`, role: 'TRACTOR_OWNER', name: `Demo Tractor Owner ${i}`, phone: `2547000000${20 + i}`, mpesaPayoutNumber: `2547000000${20 + i}`, nationalIdNumber: `SEED-OWNER-${i}`, status: i === 1 ? 'ACTIVE' : 'PENDING', approvalStatus: i === 1 ? 'APPROVED' : 'PENDING', saccoId: 'party_sacco_seed' },
     });
   }
 
   for (let i = 1; i <= 2; i++) {
     await prisma.party.upsert({
       where: { id: `party_driver_seed_${i}` },
-      update: { role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed' },
-      create: { id: `party_driver_seed_${i}`, role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed' },
+      update: { role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, nationalIdNumber: `SEED-DRIVER-${i}`, licenceNumber: `SEED-DL-${i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed' },
+      create: { id: `party_driver_seed_${i}`, role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, nationalIdNumber: `SEED-DRIVER-${i}`, licenceNumber: `SEED-DL-${i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed' },
     });
   }
 
@@ -105,77 +106,116 @@ async function main() {
   for (let i = 1; i <= 5; i++) {
     await prisma.passwordResetToken.upsert({
       where: { id: `password_reset_seed_${i}` },
-      update: { userId: resetUserIds[i - 1], tokenHash: createHash('sha256').update(`seed-reset-token-${i}`).digest('hex'), expiresAt: new Date('2027-12-26T12:00:00.000Z'), usedAt: i === 5 ? now : null },
-      create: { id: `password_reset_seed_${i}`, userId: resetUserIds[i - 1], tokenHash: createHash('sha256').update(`seed-reset-token-${i}`).digest('hex'), expiresAt: new Date('2027-12-26T12:00:00.000Z'), usedAt: i === 5 ? now : null },
+      update: { userId: resetUserIds[i - 1], tokenHash: createHash('sha256').update(`seed-reset-token-${i}`).digest('hex'), expiresAt: tokenExpiresAt, usedAt: i === 5 ? now : null },
+      create: { id: `password_reset_seed_${i}`, userId: resetUserIds[i - 1], tokenHash: createHash('sha256').update(`seed-reset-token-${i}`).digest('hex'), expiresAt: tokenExpiresAt, usedAt: i === 5 ? now : null },
     });
   }
 
-  for (let i = 1; i <= 5; i++) {
-    const ownerId = i <= 3 ? 'party_owner_seed_1' : 'party_owner_seed_2';
+  const tractorSeeds = [
+    { id: 'tractor_seed_1', ownerId: 'party_owner_seed_1', registration: 'KDA 123A', label: 'Red tractor' },
+    { id: 'tractor_seed_2', ownerId: 'party_owner_seed_1', registration: 'KDA 124A', label: 'Blue tractor' },
+    { id: 'tractor_seed_3', ownerId: 'party_owner_seed_2', registration: 'KDA 125A', label: 'Owner 2 tractor' },
+  ] as const;
+  for (const [index, tractorSeed] of tractorSeeds.entries()) {
     await prisma.tractor.upsert({
-      where: { id: `tractor_seed_${i}` },
-      update: { registration: `KDA 123${i}A`, label: `Demo Tractor ${i}`, ownerPartyId: ownerId, status: i === 5 ? 'SUSPENDED' : 'ACTIVE' },
-      create: { id: `tractor_seed_${i}`, registration: `KDA 123${i}A`, label: `Demo Tractor ${i}`, ownerPartyId: ownerId, status: i === 5 ? 'SUSPENDED' : 'ACTIVE' },
+      where: { id: tractorSeed.id },
+      update: { registration: tractorSeed.registration, label: tractorSeed.label, make: 'New Holland', model: 'TT75', year: 2024, notes: '', ownerPartyId: tractorSeed.ownerId, status: 'ACTIVE' },
+      create: { id: tractorSeed.id, registration: tractorSeed.registration, label: tractorSeed.label, make: 'New Holland', model: 'TT75', year: 2024, notes: '', ownerPartyId: tractorSeed.ownerId, status: 'ACTIVE', createdAt: now },
     });
 
-    await prisma.driverAssignment.upsert({
-      where: { id: `assignment_seed_${i}` },
-      update: { driverId: i % 2 === 0 ? 'party_driver_seed_2' : 'party_driver_seed_1', tractorId: `tractor_seed_${i}`, ownerId, activeFrom: now, activeTo: i === 5 ? now : null },
-      create: { id: `assignment_seed_${i}`, driverId: i % 2 === 0 ? 'party_driver_seed_2' : 'party_driver_seed_1', tractorId: `tractor_seed_${i}`, ownerId, activeFrom: now, activeTo: i === 5 ? now : null },
-    });
-
-    await prisma.farmer.upsert({
-      where: { id: `farmer_seed_${i}` },
-      update: { name: `Demo Farmer ${i}`, phone: `2547000001${i}0`, saccoId: 'party_sacco_seed' },
-      create: { id: `farmer_seed_${i}`, name: `Demo Farmer ${i}`, phone: `2547000001${i}0`, saccoId: 'party_sacco_seed' },
-    });
-  }
-
-  for (let i = 1; i <= 5; i++) {
-    const acres = i;
-    const total = acres * 3500;
-    const status = (['SPLIT_COMPLETED', 'AWAITING_PAYMENT', 'FAILED', 'PAID', 'CREATED'] as const)[i - 1];
-    await prisma.job.upsert({
-      where: { id: `job_seed_${i}` },
-      update: { driverId: i % 2 === 0 ? 'party_driver_seed_2' : 'party_driver_seed_1', tractorId: `tractor_seed_${i}`, farmerId: `farmer_seed_${i}`, acres, totalAmount: total, status },
-      create: { id: `job_seed_${i}`, driverId: i % 2 === 0 ? 'party_driver_seed_2' : 'party_driver_seed_1', tractorId: `tractor_seed_${i}`, farmerId: `farmer_seed_${i}`, acres, totalAmount: total, status, createdAt: now },
-    });
-
-    await prisma.payment.upsert({
-      where: { id: `payment_seed_${i}` },
-      update: { jobId: `job_seed_${i}`, merchantRequestId: `seed-merchant-request-${i}`, checkoutRequestId: `seed-checkout-request-${i}`, requestId: `seed-request-${i}`, receiptNumber: `SEED-QAA100${i}`, amount: total, status: i === 3 ? 'FAILED' : i === 2 ? 'PENDING' : 'SUCCESSFUL', rawCallbackPayload: { seed: true, resultCode: i === 3 ? 1 : 0 }, callbackReceivedAt: i === 2 ? null : now, mismatchReason: i === 3 ? 'Seed mismatch example' : null, idempotencyKey: `seed-payment-job_seed_${i}` },
-      create: { id: `payment_seed_${i}`, jobId: `job_seed_${i}`, merchantRequestId: `seed-merchant-request-${i}`, checkoutRequestId: `seed-checkout-request-${i}`, requestId: `seed-request-${i}`, receiptNumber: `SEED-QAA100${i}`, amount: total, status: i === 3 ? 'FAILED' : i === 2 ? 'PENDING' : 'SUCCESSFUL', rawCallbackPayload: { seed: true, resultCode: i === 3 ? 1 : 0 }, callbackReceivedAt: i === 2 ? null : now, mismatchReason: i === 3 ? 'Seed mismatch example' : null, idempotencyKey: `seed-payment-job_seed_${i}`, createdAt: now },
-    });
-
-    const shares: Array<[
-      'TRACTOR_OWNER' | 'DRIVER' | 'SACCO' | 'AGGREGATOR' | 'PLATFORM',
-      string | null,
-      number,
-      'PENDING' | 'SUBMITTED' | 'SUCCESSFUL' | 'FAILED'
-    ]> = [
-      ['TRACTOR_OWNER', 'party_owner_seed_1', 3100 * acres, 'SUCCESSFUL'],
-      ['DRIVER', i % 2 === 0 ? 'party_driver_seed_2' : 'party_driver_seed_1', 200 * acres, i === 3 ? 'FAILED' : 'SUBMITTED'],
-      ['SACCO', 'party_sacco_seed', 100 * acres, i === 3 ? 'FAILED' : 'SUCCESSFUL'],
-      ['AGGREGATOR', null, 50 * acres, 'SUCCESSFUL'],
-      ['PLATFORM', null, 50 * acres, 'SUCCESSFUL'],
-    ];
-
-    for (let s = 0; s < shares.length; s++) {
-      const [role, partyId, amount, payoutStatus] = shares[s];
-      const splitId = `split_seed_${i}_${s + 1}`;
-      await prisma.split.upsert({
-        where: { id: splitId },
-        update: { paymentId: `payment_seed_${i}`, partyId, partyRole: role, payoutReference: `SEED-PAYOUT-${i}-${s + 1}`, payoutStatus, amount, payoutSnapshot: { role, amount, acres, seededAt: now.toISOString() }, idempotencyKey: `seed-split-payment_seed_${i}-${role}` },
-        create: { id: splitId, paymentId: `payment_seed_${i}`, partyId, partyRole: role, payoutReference: `SEED-PAYOUT-${i}-${s + 1}`, payoutStatus, amount, payoutSnapshot: { role, amount, acres, seededAt: now.toISOString() }, idempotencyKey: `seed-split-payment_seed_${i}-${role}`, createdAt: now },
+    if (index < 2) {
+      const driverId = index === 0 ? 'party_driver_seed_1' : 'party_driver_seed_2';
+      await prisma.driverAssignment.upsert({
+        where: { id: `assignment_seed_${index + 1}` },
+        update: { driverId, tractorId: tractorSeed.id, ownerId: tractorSeed.ownerId, activeFrom: now, activeTo: null },
+        create: { id: `assignment_seed_${index + 1}`, driverId, tractorId: tractorSeed.id, ownerId: tractorSeed.ownerId, activeFrom: now },
       });
     }
   }
 
   for (let i = 1; i <= 5; i++) {
+    await prisma.farmer.upsert({
+      where: { id: `farmer_seed_${i}` },
+      update: { name: `Demo Farmer ${i}`, phone: `2547000001${i}0`, location: 'Nakuru', nationalIdNumber: `SEED-FARMER-${i}`, active: true, saccoId: 'party_sacco_seed' },
+      create: { id: `farmer_seed_${i}`, name: `Demo Farmer ${i}`, phone: `2547000001${i}0`, location: 'Nakuru', nationalIdNumber: `SEED-FARMER-${i}`, active: true, saccoId: 'party_sacco_seed', createdAt: now },
+    });
+  }
+
+  const plowingRate = await prisma.rateCard.findUnique({ where: { serviceType: 'plowing' } });
+  if (!plowingRate) throw new Error('Plowing rate card was not seeded');
+
+  const completedJobSeeds = [
+    { number: 1, acres: 1, driverId: 'party_driver_seed_1', tractorId: 'tractor_seed_1', farmerId: 'farmer_seed_1' },
+    { number: 2, acres: 2, driverId: 'party_driver_seed_2', tractorId: 'tractor_seed_2', farmerId: 'farmer_seed_2' },
+    { number: 3, acres: 3, driverId: 'party_driver_seed_1', tractorId: 'tractor_seed_1', farmerId: 'farmer_seed_3' },
+    { number: 4, acres: 4, driverId: 'party_driver_seed_2', tractorId: 'tractor_seed_2', farmerId: 'farmer_seed_4' },
+    { number: 5, acres: 5, driverId: 'party_driver_seed_1', tractorId: 'tractor_seed_1', farmerId: 'farmer_seed_5' },
+  ] as const;
+
+  for (const jobSeed of completedJobSeeds) {
+    const { number, acres, driverId, tractorId, farmerId } = jobSeed;
+    const jobId = `job_seed_${number}`;
+    const paymentId = `payment_seed_${number}`;
+    const total = acres * plowingRate.pricePerAcre;
+    await prisma.job.upsert({
+      where: { id: jobId },
+      update: { driverId, tractorId, farmerId, acres, totalAmount: total, status: 'SPLIT_COMPLETED', createdAt: now },
+      create: { id: jobId, driverId, tractorId, farmerId, acres, totalAmount: total, status: 'SPLIT_COMPLETED', createdAt: now },
+    });
+
+    await prisma.payment.upsert({
+      where: { id: paymentId },
+      update: { jobId, merchantRequestId: `seed-merchant-request-${number}`, checkoutRequestId: `seed-checkout-request-${number}`, requestId: `seed-request-${number}`, receiptNumber: `SEED-QAA100${number}`, amount: total, expectedAmount: total, receivedAmount: total, status: 'SUCCESSFUL', rawCallbackPayload: { seed: true, resultCode: 0 }, callbackReceivedAt: now, mismatchReason: null, idempotencyKey: `seed-payment-job_seed_${number}`, createdAt: now },
+      create: { id: paymentId, jobId, merchantRequestId: `seed-merchant-request-${number}`, checkoutRequestId: `seed-checkout-request-${number}`, requestId: `seed-request-${number}`, receiptNumber: `SEED-QAA100${number}`, amount: total, expectedAmount: total, receivedAmount: total, status: 'SUCCESSFUL', rawCallbackPayload: { seed: true, resultCode: 0 }, callbackReceivedAt: now, idempotencyKey: `seed-payment-job_seed_${number}`, createdAt: now },
+    });
+
+    const shares: Array<[
+      'TRACTOR_OWNER' | 'DRIVER' | 'SACCO' | 'AGGREGATOR' | 'PLATFORM',
+      string | null,
+      number
+    ]> = [
+      ['TRACTOR_OWNER', 'party_owner_seed_1', plowingRate.tractorOwnerPerAcre * acres],
+      ['DRIVER', driverId, plowingRate.driverPerAcre * acres],
+      ['SACCO', 'party_sacco_seed', plowingRate.saccoPerAcre * acres],
+      ['AGGREGATOR', null, plowingRate.aggregatorPerAcre * acres],
+      ['PLATFORM', null, plowingRate.platformPerAcre * acres],
+    ];
+
+    for (let s = 0; s < shares.length; s++) {
+      const [role, partyId, amount] = shares[s];
+      const splitId = `split_seed_${number}_${s + 1}`;
+      await prisma.split.upsert({
+        where: { id: splitId },
+        update: { paymentId, partyId, partyRole: role, payoutReference: `SEED-PAYOUT-${number}-${s + 1}`, payoutStatus: 'SUCCESSFUL', amount, payoutSnapshot: { role, amount, acres, seededAt: now.toISOString() }, idempotencyKey: `seed-split-payment_seed_${number}-${role}` },
+        create: { id: splitId, paymentId, partyId, partyRole: role, payoutReference: `SEED-PAYOUT-${number}-${s + 1}`, payoutStatus: 'SUCCESSFUL', amount, payoutSnapshot: { role, amount, acres, seededAt: now.toISOString() }, idempotencyKey: `seed-split-payment_seed_${number}-${role}`, createdAt: now },
+      });
+      if (role === 'TRACTOR_OWNER' || role === 'DRIVER' || role === 'SACCO') {
+        await prisma.payout.upsert({
+          where: { splitId },
+          update: { status: 'SUCCESSFUL', amount, providerConversationId: `SEED-CONVERSATION-${number}-${s + 1}`, dispatchedAt: now },
+          create: { id: `payout_seed_${number}_${s + 1}`, splitId, status: 'SUCCESSFUL', amount, providerConversationId: `SEED-CONVERSATION-${number}-${s + 1}`, dispatchedAt: now, createdAt: now },
+        });
+      }
+    }
+  }
+
+  const pendingJobCreatedAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 25, 12));
+  await prisma.job.upsert({
+    where: { id: 'job_seed_awaiting_payment' },
+    update: { driverId: 'party_driver_seed_1', tractorId: 'tractor_seed_1', farmerId: 'farmer_seed_1', acres: 1, totalAmount: plowingRate.pricePerAcre, status: 'AWAITING_PAYMENT', createdAt: pendingJobCreatedAt },
+    create: { id: 'job_seed_awaiting_payment', driverId: 'party_driver_seed_1', tractorId: 'tractor_seed_1', farmerId: 'farmer_seed_1', acres: 1, totalAmount: plowingRate.pricePerAcre, status: 'AWAITING_PAYMENT', createdAt: pendingJobCreatedAt },
+  });
+  await prisma.payment.upsert({
+    where: { id: 'payment_seed_awaiting_payment' },
+    update: { jobId: 'job_seed_awaiting_payment', merchantRequestId: 'seed-pending-merchant-request', checkoutRequestId: null, requestId: 'seed-pending-request', receiptNumber: null, amount: plowingRate.pricePerAcre, expectedAmount: plowingRate.pricePerAcre, receivedAmount: null, status: 'PENDING', rawCallbackPayload: Prisma.DbNull, callbackReceivedAt: null, mismatchReason: null, idempotencyKey: 'seed-payment-job_seed_awaiting_payment', createdAt: pendingJobCreatedAt },
+    create: { id: 'payment_seed_awaiting_payment', jobId: 'job_seed_awaiting_payment', merchantRequestId: 'seed-pending-merchant-request', requestId: 'seed-pending-request', amount: plowingRate.pricePerAcre, expectedAmount: plowingRate.pricePerAcre, status: 'PENDING', idempotencyKey: 'seed-payment-job_seed_awaiting_payment', createdAt: pendingJobCreatedAt },
+  });
+
+  for (let i = 1; i <= 5; i++) {
     await prisma.payoutDetailChangeRequest.upsert({
       where: { id: `payout_change_seed_${i}` },
-      update: { partyId: i % 2 === 0 ? 'party_driver_seed_1' : 'party_owner_seed_1', oldDetails: { mpesaPayoutNumber: i % 2 === 0 ? '254700000031' : '254700000021' }, newDetails: { mpesaPayoutNumber: `2547000009${i}0` }, verificationCodeHash: createHash('sha256').update(`12345${i}`).digest('hex'), status: i === 1 ? 'VERIFIED' : i === 5 ? 'EXPIRED' : 'PENDING', verifiedAt: i === 1 ? now : null, expiresAt: new Date('2027-12-26T12:00:00.000Z') },
-      create: { id: `payout_change_seed_${i}`, partyId: i % 2 === 0 ? 'party_driver_seed_1' : 'party_owner_seed_1', oldDetails: { mpesaPayoutNumber: i % 2 === 0 ? '254700000031' : '254700000021' }, newDetails: { mpesaPayoutNumber: `2547000009${i}0` }, verificationCodeHash: createHash('sha256').update(`12345${i}`).digest('hex'), status: i === 1 ? 'VERIFIED' : i === 5 ? 'EXPIRED' : 'PENDING', verifiedAt: i === 1 ? now : null, expiresAt: new Date('2027-12-26T12:00:00.000Z'), createdAt: now },
+      update: { partyId: i % 2 === 0 ? 'party_driver_seed_1' : 'party_owner_seed_1', oldDetails: { mpesaPayoutNumber: i % 2 === 0 ? '254700000031' : '254700000021' }, newDetails: { mpesaPayoutNumber: `2547000009${i}0` }, verificationCodeHash: createHash('sha256').update(`12345${i}`).digest('hex'), status: i === 1 ? 'VERIFIED' : i === 5 ? 'EXPIRED' : 'PENDING', verifiedAt: i === 1 ? now : null, expiresAt: tokenExpiresAt },
+      create: { id: `payout_change_seed_${i}`, partyId: i % 2 === 0 ? 'party_driver_seed_1' : 'party_owner_seed_1', oldDetails: { mpesaPayoutNumber: i % 2 === 0 ? '254700000031' : '254700000021' }, newDetails: { mpesaPayoutNumber: `2547000009${i}0` }, verificationCodeHash: createHash('sha256').update(`12345${i}`).digest('hex'), status: i === 1 ? 'VERIFIED' : i === 5 ? 'EXPIRED' : 'PENDING', verifiedAt: i === 1 ? now : null, expiresAt: tokenExpiresAt, createdAt: now },
     });
 
     await prisma.mpesaRequestLog.upsert({
@@ -185,7 +225,7 @@ async function main() {
     });
   }
 
-  console.log('Seeded at least five records in every PayAssure Farm table.');
+  console.log('Seeded demo records across every PayAssure Farm table.');
 }
 
 main()

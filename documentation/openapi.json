@@ -34,17 +34,92 @@
         },
         "responses": {
           "200": {
-            "description": "Returns a signed JWT access token.",
+            "description": "Returns a signed JWT access token and the linked Party role/status.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "required": [
-                    "accessToken"
+                    "accessToken",
+                    "expiresIn",
+                    "mustChangePassword",
+                    "user"
                   ],
                   "properties": {
                     "accessToken": {
                       "type": "string"
+                    },
+                    "expiresIn": {
+                      "type": "integer",
+                      "example": 3600
+                    },
+                    "mustChangePassword": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "user": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "name",
+                        "role",
+                        "status",
+                        "partyId",
+                        "ownerStatus",
+                        "home"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "SACCO",
+                            "TRACTOR_OWNER",
+                            "DRIVER",
+                            "USER",
+                            "ADMIN",
+                            "SUPER_ADMIN"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "ACTIVE",
+                            "PENDING",
+                            "REJECTED",
+                            "SUSPENDED"
+                          ]
+                        },
+                        "partyId": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "ownerStatus": {
+                          "type": "string",
+                          "enum": [
+                            "APPROVED",
+                            "PENDING",
+                            "REJECTED",
+                            "SUSPENDED"
+                          ],
+                          "nullable": true
+                        },
+                        "home": {
+                          "type": "string",
+                          "enum": [
+                            "sacco",
+                            "owner",
+                            "driver",
+                            "pending",
+                            "not_allowed"
+                          ]
+                        }
+                      }
                     }
                   }
                 }
@@ -53,6 +128,9 @@
           },
           "401": {
             "description": "The email or password is invalid."
+          },
+          "403": {
+            "description": "The account is inactive."
           }
         },
         "tags": [
@@ -137,17 +215,153 @@
         ]
       }
     },
+    "/auth/forgot-password": {
+      "post": {
+        "operationId": "AuthController_forgotPassword",
+        "summary": "Send a password reset OTP to the account email",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgotPasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returns the same response whether or not the email belongs to an account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Password reset email is not configured or could not be delivered."
+          }
+        },
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/auth/reset-password": {
+      "post": {
+        "operationId": "AuthController_resetPassword",
+        "summary": "Reset a password using the emailed OTP",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetPasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The password was reset and existing access tokens were revoked."
+          },
+          "400": {
+            "description": "The OTP format or new password is invalid."
+          },
+          "401": {
+            "description": "The OTP is invalid, expired, or has been used too many times."
+          }
+        },
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "operationId": "AuthController_logout",
+        "summary": "Log out and revoke all active sessions for this account",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The current account sessions were revoked."
+          },
+          "401": {
+            "description": "The bearer token is missing, invalid or revoked."
+          }
+        },
+        "tags": [
+          "Authentication"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/auth/change-password": {
+      "post": {
+        "operationId": "AuthController_changePassword",
+        "summary": "Change the password for the authenticated account",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password changed; all active sessions were revoked."
+          },
+          "400": {
+            "description": "The new password is too short or unchanged."
+          },
+          "401": {
+            "description": "The bearer token or current password is invalid."
+          },
+          "403": {
+            "description": "The account is inactive."
+          }
+        },
+        "tags": [
+          "Authentication"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/jobs": {
       "post": {
         "operationId": "JobsController_create",
         "summary": "Create a job and prompt the farmer to pay by M-Pesa",
         "parameters": [],
         "responses": {
-          "201": {
-            "description": ""
-          },
           "401": {
             "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only an active driver can create jobs."
+          },
+          "404": {
+            "description": "The driver, farmer, tractor or assignment was not found."
           }
         },
         "tags": [
@@ -175,11 +389,14 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": ""
-          },
           "401": {
             "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "This account role cannot view jobs."
+          },
+          "404": {
+            "description": "The job was not found or does not belong to this Party."
           }
         },
         "tags": [
@@ -207,19 +424,23 @@
           },
           {
             "name": "date",
-            "required": true,
+            "required": false,
             "in": "query",
+            "description": "UTC calendar date in YYYY-MM-DD format.",
             "schema": {
-              "type": "string"
+              "example": "2026-12-28"
             }
           }
         ],
         "responses": {
-          "200": {
-            "description": ""
-          },
           "401": {
             "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only a driver can list driver jobs."
+          },
+          "404": {
+            "description": "The driver was not found or is not the authenticated driver."
           }
         },
         "tags": [
@@ -564,6 +785,556 @@
         ]
       }
     },
+    "/saccos/{saccoId}/farmers": {
+      "get": {
+        "operationId": "SaccosController_farmers",
+        "summary": "List active farmers linked to this SACCO",
+        "parameters": [
+          {
+            "name": "saccoId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "example": "Mary"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FarmerResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the SACCO linked to this resource can access it."
+          },
+          "404": {
+            "description": "The SACCO does not exist or is not the authenticated SACCO."
+          }
+        },
+        "tags": [
+          "Saccos"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/saccos/{saccoId}/owners": {
+      "get": {
+        "operationId": "SaccosController_owners",
+        "summary": "List tractor owners linked to this SACCO",
+        "parameters": [
+          {
+            "name": "saccoId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SaccoOwnerResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the SACCO linked to this resource can access it."
+          },
+          "404": {
+            "description": "The SACCO does not exist or is not the authenticated SACCO."
+          }
+        },
+        "tags": [
+          "Saccos"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/saccos/{saccoId}/jobs": {
+      "get": {
+        "operationId": "SaccosController_jobs",
+        "summary": "List jobs for farmers linked to this SACCO",
+        "parameters": [
+          {
+            "name": "saccoId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "CREATED",
+                "AWAITING_PAYMENT",
+                "PAID",
+                "SPLIT_COMPLETED",
+                "FAILED"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "required": false,
+            "in": "query",
+            "description": "UTC calendar date in YYYY-MM-DD format.",
+            "schema": {
+              "example": "2026-12-28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FarmJobResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the SACCO linked to this resource can access it."
+          },
+          "404": {
+            "description": "The SACCO does not exist or is not the authenticated SACCO."
+          }
+        },
+        "tags": [
+          "Saccos"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/saccos/{saccoId}/dashboard": {
+      "get": {
+        "operationId": "SaccosController_dashboard",
+        "summary": "Get database-backed SACCO dashboard totals for the current UTC month",
+        "parameters": [
+          {
+            "name": "saccoId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaccoDashboardResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the SACCO linked to this resource can access it."
+          },
+          "404": {
+            "description": "The SACCO does not exist or is not the authenticated SACCO."
+          }
+        },
+        "tags": [
+          "Saccos"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/owners/{ownerId}/tractors": {
+      "get": {
+        "operationId": "OwnersController_tractors",
+        "summary": "List tractors owned by this tractor owner",
+        "parameters": [
+          {
+            "name": "ownerId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TractorResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the tractor owner linked to this resource can access it."
+          },
+          "404": {
+            "description": "The owner does not exist or is not the authenticated owner."
+          }
+        },
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/owners/{ownerId}/drivers": {
+      "get": {
+        "operationId": "OwnersController_drivers",
+        "summary": "List drivers with active assignments for this owner",
+        "parameters": [
+          {
+            "name": "ownerId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OwnerDriverResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the tractor owner linked to this resource can access it."
+          },
+          "404": {
+            "description": "The owner does not exist or is not the authenticated owner."
+          }
+        },
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/owners/{ownerId}/jobs": {
+      "get": {
+        "operationId": "OwnersController_jobs",
+        "summary": "List jobs for this owner with optional filters",
+        "parameters": [
+          {
+            "name": "ownerId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "CREATED",
+                "AWAITING_PAYMENT",
+                "PAID",
+                "SPLIT_COMPLETED",
+                "FAILED"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "required": false,
+            "in": "query",
+            "description": "UTC calendar date in YYYY-MM-DD format.",
+            "schema": {
+              "example": "2026-12-28"
+            }
+          },
+          {
+            "name": "driverId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "tractorId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FarmJobResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the tractor owner linked to this resource can access it."
+          },
+          "404": {
+            "description": "The owner does not exist or is not the authenticated owner."
+          }
+        },
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/owners/{ownerId}/dashboard": {
+      "get": {
+        "operationId": "OwnersController_dashboard",
+        "summary": "Get database-backed owner dashboard totals for the current UTC month",
+        "parameters": [
+          {
+            "name": "ownerId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerDashboardResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the tractor owner linked to this resource can access it."
+          },
+          "404": {
+            "description": "The owner does not exist or is not the authenticated owner."
+          }
+        },
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/drivers/{driverId}/farmers": {
+      "get": {
+        "operationId": "DriversController_farmers",
+        "summary": "List active farmers linked to the driver SACCO",
+        "parameters": [
+          {
+            "name": "driverId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "example": "Mary"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FarmerResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the driver linked to this resource can access it."
+          },
+          "404": {
+            "description": "The driver does not exist or is not the authenticated driver."
+          }
+        },
+        "tags": [
+          "Drivers"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/drivers/{driverId}/tractors": {
+      "get": {
+        "operationId": "DriversController_tractors",
+        "summary": "List active tractors currently assigned to the driver",
+        "parameters": [
+          {
+            "name": "driverId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TractorResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer access token is required."
+          },
+          "403": {
+            "description": "Only the driver linked to this resource can access it."
+          },
+          "404": {
+            "description": "The driver does not exist or is not the authenticated driver."
+          }
+        },
+        "tags": [
+          "Drivers"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/payments/callbacks/mpesa": {
       "post": {
         "operationId": "PaymentsController_callback",
@@ -797,6 +1568,18 @@
       "description": "Owners, drivers, tractors and farmers"
     },
     {
+      "name": "Saccos",
+      "description": "SACCO farmers, owners, jobs and dashboard"
+    },
+    {
+      "name": "Owners",
+      "description": "Tractors, drivers, jobs and owner dashboard"
+    },
+    {
+      "name": "Drivers",
+      "description": "Available farmers and assigned tractors"
+    },
+    {
       "name": "Payments",
       "description": "M-Pesa and payout callbacks"
     },
@@ -814,6 +1597,385 @@
         "type": "http"
       }
     },
-    "schemas": {}
+    "schemas": {
+      "ForgotPasswordDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "example": "user@example.com"
+          }
+        },
+        "required": [
+          "email"
+        ]
+      },
+      "ResetPasswordDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "example": "user@example.com"
+          },
+          "otp": {
+            "type": "string",
+            "example": "123456",
+            "pattern": "^\\d{6}$"
+          },
+          "newPassword": {
+            "type": "string",
+            "format": "password",
+            "minLength": 8,
+            "example": "NewStrongPass123!"
+          }
+        },
+        "required": [
+          "email",
+          "otp",
+          "newPassword"
+        ]
+      },
+      "ChangePasswordDto": {
+        "type": "object",
+        "properties": {
+          "currentPassword": {
+            "type": "string",
+            "format": "password",
+            "example": "CurrentPass123!"
+          },
+          "newPassword": {
+            "type": "string",
+            "format": "password",
+            "minLength": 8,
+            "example": "NewStrongPass123!"
+          }
+        },
+        "required": [
+          "currentPassword",
+          "newPassword"
+        ]
+      },
+      "FarmerResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "saccoId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string",
+            "nullable": true
+          },
+          "nationalId": {
+            "type": "string",
+            "nullable": true
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "saccoId",
+          "name",
+          "phone",
+          "location",
+          "nationalId",
+          "active"
+        ]
+      },
+      "SaccoOwnerResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "nationalId": {
+            "type": "string",
+            "nullable": true
+          },
+          "payoutNumber": {
+            "type": "string"
+          },
+          "saccoId": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "APPROVED",
+              "PENDING",
+              "REJECTED"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "phone",
+          "nationalId",
+          "payoutNumber",
+          "saccoId",
+          "status"
+        ]
+      },
+      "FarmJobSplitResponseDto": {
+        "type": "object",
+        "properties": {
+          "tractorOwner": {
+            "type": "number"
+          },
+          "driver": {
+            "type": "number"
+          },
+          "sacco": {
+            "type": "number"
+          },
+          "aggregator": {
+            "type": "number"
+          },
+          "payAssure": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tractorOwner",
+          "driver",
+          "sacco",
+          "aggregator",
+          "payAssure"
+        ]
+      },
+      "FarmJobResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "farmerId": {
+            "type": "string"
+          },
+          "farmerName": {
+            "type": "string"
+          },
+          "saccoId": {
+            "type": "string"
+          },
+          "ownerId": {
+            "type": "string"
+          },
+          "driverId": {
+            "type": "string"
+          },
+          "tractorId": {
+            "type": "string"
+          },
+          "acres": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "CREATED",
+              "AWAITING_PAYMENT",
+              "PAID",
+              "SPLIT_COMPLETED",
+              "FAILED"
+            ]
+          },
+          "total": {
+            "type": "number"
+          },
+          "totalAmount": {
+            "type": "number"
+          },
+          "split": {
+            "$ref": "#/components/schemas/FarmJobSplitResponseDto"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "farmerId",
+          "farmerName",
+          "saccoId",
+          "ownerId",
+          "driverId",
+          "tractorId",
+          "acres",
+          "status",
+          "total",
+          "totalAmount",
+          "split",
+          "createdAt"
+        ]
+      },
+      "SaccoDashboardResponseDto": {
+        "type": "object",
+        "properties": {
+          "farmers": {
+            "type": "number"
+          },
+          "approvedOwners": {
+            "type": "number"
+          },
+          "pendingOwners": {
+            "type": "number"
+          },
+          "jobsThisMonth": {
+            "type": "number"
+          },
+          "earningsThisMonth": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "farmers",
+          "approvedOwners",
+          "pendingOwners",
+          "jobsThisMonth",
+          "earningsThisMonth"
+        ]
+      },
+      "TractorResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ownerId": {
+            "type": "string"
+          },
+          "registrationPlate": {
+            "type": "string"
+          },
+          "make": {
+            "type": "string",
+            "nullable": true
+          },
+          "model": {
+            "type": "string",
+            "nullable": true
+          },
+          "year": {
+            "type": "integer",
+            "nullable": true
+          },
+          "nickname": {
+            "type": "string",
+            "nullable": true
+          },
+          "notes": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "ownerId",
+          "registrationPlate",
+          "make",
+          "model",
+          "year",
+          "nickname",
+          "notes",
+          "active"
+        ]
+      },
+      "OwnerDriverResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ownerId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "nationalId": {
+            "type": "string",
+            "nullable": true
+          },
+          "licenceNumber": {
+            "type": "string",
+            "nullable": true
+          },
+          "payoutNumber": {
+            "type": "string"
+          },
+          "tractorId": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "mustChangePassword": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "ownerId",
+          "name",
+          "phone",
+          "nationalId",
+          "licenceNumber",
+          "payoutNumber",
+          "tractorId",
+          "active",
+          "mustChangePassword"
+        ]
+      },
+      "OwnerDashboardResponseDto": {
+        "type": "object",
+        "properties": {
+          "tractors": {
+            "type": "number"
+          },
+          "drivers": {
+            "type": "number"
+          },
+          "jobsThisMonth": {
+            "type": "number"
+          },
+          "earningsThisMonth": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tractors",
+          "drivers",
+          "jobsThisMonth",
+          "earningsThisMonth"
+        ]
+      }
+    }
   }
 }
