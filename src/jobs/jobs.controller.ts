@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, NotFoundException, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Logger, NotFoundException, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { PartyRole } from '@prisma/client';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOperation, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
@@ -9,6 +9,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PartyRolesGuard } from '../auth/party-roles.guard';
 import { RequirePartyRoles } from '../auth/party-roles.decorator';
 import { Prisma } from '@prisma/client';
+import { PaymentEventDispatcherService } from '../payments/payment-event-dispatcher.service';
 
 interface AuthenticatedRequest extends Request {
   user: AuthenticatedParty;
@@ -20,7 +21,12 @@ interface AuthenticatedRequest extends Request {
 @UseGuards(JwtAuthGuard)
 @Controller('jobs')
 export class JobsController {
-  constructor(private prisma: PrismaService, private mpesa: MpesaService) {}
+  private readonly logger = new Logger(JobsController.name);
+  constructor(
+    private prisma: PrismaService,
+    private mpesa: MpesaService,
+    private paymentEvents: PaymentEventDispatcherService,
+  ) {}
 
   @Post()
   @UseGuards(PartyRolesGuard)
@@ -99,7 +105,7 @@ export class JobsController {
             requestId: `job:${createdJob.id}`,
             amount: totalAmount,
             expectedAmount: totalAmount,
-            idempotencyKey: `payment:${createdJob.id}`,
+            idempotencyKey: `payment:${idempotencyKey || createdJob.id}`,
             status: 'INITIATING',
             statusMessage: 'Initiating M-Pesa payment.',
             expiresAt: new Date(Date.now() + 5 * 60 * 1000),
@@ -119,6 +125,62 @@ export class JobsController {
     const { job, payment } = created;
     const requestId = `job:${job.id}`;
 
+    const [ownerUser, driverParty, driverUser, saccoParty, saccoUser] = await Promise.all([
+      this.prisma.user.findUnique({ where: { partyId: tractor.ownerPartyId }, select: { payoutNumber: true } }),
+      this.prisma.party.findUnique({ where: { id: driverId } }),
+      this.prisma.user.findUnique({ where: { partyId: driverId }, select: { payoutNumber: true } }),
+      this.prisma.party.findUnique({ where: { id: farmer.saccoId } }),
+      this.prisma.user.findUnique({ where: { partyId: farmer.saccoId }, select: { payoutNumber: true } }),
+    ]);
+    const payoutParties = [
+      {
+        role: 'TRACTOR_OWNER',
+        partyId: tractor.ownerPartyId,
+        partyName: tractor.ownerParty.name,
+        payoutNumber: ownerUser?.payoutNumber ?? tractor.ownerParty.mpesaPayoutNumber,
+        amount: rateCard.tractorOwnerPerAcre * job.acres,
+      },
+      {
+        role: 'DRIVER',
+        partyId: driverId,
+        partyName: driverParty?.name ?? null,
+        payoutNumber: driverUser?.payoutNumber ?? driverParty?.mpesaPayoutNumber ?? null,
+        amount: rateCard.driverPerAcre * job.acres,
+      },
+      {
+        role: 'SACCO',
+        partyId: farmer.saccoId,
+        partyName: saccoParty?.name ?? null,
+        payoutNumber: saccoUser?.payoutNumber ?? saccoParty?.mpesaPayoutNumber ?? null,
+        amount: rateCard.saccoPerAcre * job.acres,
+      },
+      { role: 'AGGREGATOR', partyId: null, partyName: 'Aggregator', payoutNumber: process.env.AGGREGATOR_MPESA_NUMBER || null, amount: rateCard.aggregatorPerAcre * job.acres },
+      { role: 'PLATFORM', partyId: null, partyName: 'PayAssure', payoutNumber: process.env.PAYASSURE_MPESA_NUMBER || null, amount: rateCard.platformPerAcre * job.acres },
+    ];
+    await this.prisma.jobPayoutLog.create({
+      data: {
+        jobId: job.id,
+        paymentId: payment.id,
+        eventType: 'JOB_PAYOUT_PLAN_CREATED',
+        status: 'INITIATING',
+        collectedAmount: totalAmount,
+        allocatedAmount: payoutParties.reduce((sum, party) => sum + party.amount, 0),
+        details: {
+          jobId: job.id,
+          paymentId: payment.id,
+          acres: job.acres,
+          collectedAmount: totalAmount,
+          totalAmount,
+          parties: payoutParties,
+        } as Prisma.InputJsonValue,
+      },
+    });
+    this.logger.log(
+      `JOB PAYOUT PLAN jobId=${job.id} paymentId=${payment.id} acres=${job.acres} ` +
+      `collected=${totalAmount} allocated=${payoutParties.reduce((sum, party) => sum + party.amount, 0)} ` +
+      JSON.stringify(payoutParties),
+    );
+
     void this.startStkPush(job.id, payment.id, phone, totalAmount, requestId);
     return { jobId: job.id, paymentId: payment.id, total: totalAmount, status: 'INITIATING' };
   }
@@ -129,6 +191,14 @@ export class JobsController {
       const merchantRequestId = String(response.MerchantRequestID || '');
       const checkoutRequestId = String(response.CheckoutRequestID || '');
       if (!merchantRequestId || !checkoutRequestId) throw new Error('M-Pesa did not return request IDs');
+      const responseCode = Number(response.ResponseCode);
+      if (Number.isFinite(responseCode) && responseCode !== 0) {
+        throw new Error(String(response.ResponseDescription || response.ErrorMessage || 'Daraja rejected the STK push'));
+      }
+      this.logger.log(
+        `STK PUSH ACCEPTED jobId=${jobId} paymentId=${paymentId} amount=${amount} farmerPhone=${phone} ` +
+        `merchantRequestId=${merchantRequestId} checkoutRequestId=${checkoutRequestId}`,
+      );
       await this.prisma.payment.update({
         where: { id: paymentId },
         data: {
@@ -139,8 +209,16 @@ export class JobsController {
           resultCode: Number.isFinite(Number(response.ResponseCode)) ? Number(response.ResponseCode) : null,
         },
       });
+      await this.paymentEvents.emit({
+        paymentId,
+        eventType: 'payment.prompt_sent',
+        status: 'PROMPT_SENT',
+        message: 'Waiting for the farmer to enter their PIN.',
+      });
       await this.prisma.job.update({ where: { id: jobId }, data: { status: 'AWAITING_PAYMENT' } });
     } catch (error) {
+      const message = error instanceof Error ? error.message : 'M-Pesa could not initiate the payment';
+      this.logger.error(`STK PUSH FAILED jobId=${jobId} paymentId=${paymentId} amount=${amount} farmerPhone=${phone} error=${message}`);
       await this.prisma.job.update({ where: { id: jobId }, data: { status: 'FAILED' } });
       await this.prisma.payment.update({
         where: { id: paymentId },
@@ -150,6 +228,14 @@ export class JobsController {
           statusMessage: 'M-Pesa could not initiate the payment.',
           completedAt: new Date(),
         },
+      });
+      await this.paymentEvents.emit({
+        paymentId,
+        eventType: 'payment.failed',
+        status: 'FAILED',
+        message: 'M-Pesa rejected the payment prompt.',
+        failureStage: 'prompt',
+        failureReason: message,
       });
     }
   }

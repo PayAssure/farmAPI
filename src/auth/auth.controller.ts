@@ -30,13 +30,15 @@ export class AuthController {
   })
   @ApiResponse({
     status: 200,
-    description: 'Returns a signed JWT access token and the linked Party role/status.',
+    description: 'Returns signed JWT access and refresh tokens and the linked Party role/status.',
     schema: {
       type: 'object',
-      required: ['accessToken', 'expiresIn', 'mustChangePassword', 'user'],
+      required: ['accessToken', 'refreshToken', 'expiresIn', 'refreshExpiresIn', 'mustChangePassword', 'user'],
       properties: {
         accessToken: { type: 'string' },
-        expiresIn: { type: 'integer', example: 3600 },
+        refreshToken: { type: 'string' },
+        expiresIn: { type: 'integer', example: 600 },
+        refreshExpiresIn: { type: 'integer', example: 1800 },
         mustChangePassword: { type: 'boolean', example: false },
         user: {
           type: 'object',
@@ -54,8 +56,12 @@ export class AuthController {
       },
     },
   })
-  @ApiResponse({ status: 401, description: 'The email or password is invalid.' })
-  @ApiResponse({ status: 403, description: 'The account is inactive.' })
+  @ApiUnauthorizedResponse({
+    description: 'INVALID_EMAIL or WRONG_PASSWORD. The response body includes errorCode and message.',
+  })
+  @ApiForbiddenResponse({
+    description: 'ACCOUNT_INACTIVE. The response body includes errorCode and message.',
+  })
   @HttpCode(HttpStatus.OK)
   login(@Body() body: { email: string; password: string }) {
     return this.auth.login(body.email, body.password);
@@ -125,8 +131,8 @@ export class AuthController {
       },
     },
   })
-  register(@Body() body: { username: string; email: string; password: string }) {
-    return this.auth.register(body.username, body.email, body.password);
+  register(@Body() body: { username: string; email: string; password: string; payoutNumber?: string }) {
+    return this.auth.register(body.username, body.email, body.password, body.payoutNumber);
   }
 
   @Post('forgot-password')
@@ -161,8 +167,29 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'The current account sessions were revoked.' })
   @ApiUnauthorizedResponse({ description: 'The bearer token is missing, invalid or revoked.' })
   @HttpCode(HttpStatus.OK)
-  logout(@Req() request: AuthenticatedRequest) {
-    return this.auth.logout(request.user.sub, request.user.tokenVersion);
+  logout(@Req() request: AuthenticatedRequest, @Body() body: { refreshToken?: string } = {}) {
+    return this.auth.logout(
+      request.user.sub,
+      request.user.tokenVersion,
+      request.user.jti,
+      body.refreshToken,
+    );
+  }
+
+  @Post('refresh')
+  @ApiOperation({ summary: 'Exchange a valid refresh token for a new access/refresh token pair' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['refreshToken'],
+      properties: { refreshToken: { type: 'string' } },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Returns a new access token and rotated refresh token.' })
+  @ApiUnauthorizedResponse({ description: 'The refresh token is missing, invalid, expired or revoked.' })
+  @HttpCode(HttpStatus.OK)
+  refresh(@Body() body: { refreshToken: string }) {
+    return this.auth.refresh(body.refreshToken);
   }
 
   @Post('change-password')

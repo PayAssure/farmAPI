@@ -1,278 +1,450 @@
-# PayAssure payment status integration
+# PayAssure Payment Webhooks: Frontend Integration
 
-## Flow overview
+## Overview
 
-The frontend starts a job and M-Pesa STK push with `POST /jobs`. The endpoint creates the job and payment, returns an immediate `paymentId`, and starts Daraja asynchronously. Poll `GET /payments/:paymentId/status` every 2-3 seconds until `final` is true.
+The frontend sends a payment initiation request to the NestJS API. The API returns a payment ID immediately and sends ordered webhook events to the Next.js app as Daraja and payout stages complete. The Next.js app should keep or replay events and forward the current event to the open payment modal. The backend does not require frontend polling.
 
-The intended states are `INITIATING`, `PENDING`, `PROCESSING`, `SUCCESS`, `FAILED`, `CANCELLED`, and `TIMEOUT`. A user can only poll payments for their authenticated linked party.
+Stages:
 
-## Endpoints
+1. `POST /jobs` creates the job/payment and starts the STK push.
+2. Daraja accepts the STK push: `payment.prompt_sent`.
+3. The STK callback confirms payment: `payment.paid`.
+4. All split lines are created and B2C payouts are queued: `payment.payout_processing`.
+5. Every payout succeeds: `payment.completed`.
 
-### Start payment
+`payment.failed`, `payment.cancelled`, and `payment.timeout` are terminal failure events.
 
-- Method/path: `POST /jobs`
-- Authentication: Bearer access token. The linked account must be the `DRIVER` in `driverId`.
-- Request body:
+## Backend event body
+
+The backend sends `HTTP POST` to `NEXTJS_PAYMENT_WEBHOOK_URL`.
+
+This is a server-to-server webhook. The frontend/browser must never send the webhook secret or receive these headers as credentials.
+
+### Backend-to-Next.js exchange
+
+The backend performs this exchange for every event:
+
+1. Builds the JSON body as a compact string with `JSON.stringify(body)`.
+2. Creates the Unix timestamp in seconds.
+3. Calculates `sha256=<hex>` HMAC-SHA256 over `<timestamp>.<raw-json-body>`.
+4. Sends the raw JSON string unchanged to `NEXTJS_PAYMENT_WEBHOOK_URL`.
+5. Adds the signature and event identifiers as headers.
+6. Expects HTTP `200`-`299` as acknowledgement.
+
+The Next.js receiver must verify the raw received bytes/string before parsing or re-stringifying it. It must not run `JSON.stringify(parsedBody)` for the signature comparison.
+
+Request example:
+
+```http
+POST /api/payments/webhook HTTP/1.1
+Host: docs.payassure.co.ke
+Content-Type: application/json
+x-payassure-signature: sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+x-payassure-timestamp: 1767000000
+x-payassure-event-id: 2aa1e9e3-bdf2-4f0d-a9a0-1d6f4ecbe101
+
+{"eventId":"2aa1e9e3-bdf2-4f0d-a9a0-1d6f4ecbe101","eventType":"payment.prompt_sent","paymentId":"cmy8ffu7o0009g14vl3pxibxm","sequence":1,"status":"PROMPT_SENT","message":"Waiting for the farmer to enter their PIN.","timestamp":"2026-12-29T11:12:12.123Z"}
+```
+
+For a timestamp of `1767000000`, signature input is exactly:
+
+```text
+1767000000.{"eventId":"2aa1e9e3-bdf2-4f0d-a9a0-1d6f4ecbe101","eventType":"payment.prompt_sent","paymentId":"cmy8ffu7o0009g14vl3pxibxm","sequence":1,"status":"PROMPT_SENT","message":"Waiting for the farmer to enter their PIN.","timestamp":"2026-12-29T11:12:12.123Z"}
+```
+
+Required headers:
+
+```text
+Content-Type: application/json
+x-payassure-signature: sha256=<hex-hmac>
+x-payassure-timestamp: <unix-seconds>
+x-payassure-event-id: <uuid>
+```
+
+The signature is the HMAC-SHA256 of:
+
+```text
+<x-payassure-timestamp>.<raw-json-request-body>
+```
+
+Use `PAYMENT_WEBHOOK_SECRET` as the HMAC key. Reject timestamps older than five minutes and reject repeated `eventId` values.
+
+JSON fields:
 
 ```json
 {
-  "driverId": "party_driver_seed_1",
-  "tractorId": "tractor_seed_1",
-  "farmerPhone": "254700000010",
-  "acres": 3,
-  "idempotencyKey": "checkout-frontend-123"
+  "eventId": "2aa1e9e3-bdf2-4f0d-a9a0-1d6f4ecbe101",
+  "eventType": "payment.prompt_sent",
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "sequence": 1,
+  "status": "PROMPT_SENT",
+  "message": "Waiting for the farmer to enter their PIN.",
+  "timestamp": "2026-12-29T11:12:12.123Z"
 }
 ```
 
-`farmerPhone` accepts `254XXXXXXXXX` or `07XXXXXXXX`. `acres` must be a positive integer. Send the same `idempotencyKey` or `x-payassure-idempotency-key` header for a retry/double tap.
-
-Initial response:
+Example events:
 
 ```json
 {
-  "jobId": "c...",
-  "paymentId": "c...",
-  "total": 7500,
-  "status": "INITIATING"
+  "eventId": "uuid-paid",
+  "eventType": "payment.paid",
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "sequence": 2,
+  "status": "PAID",
+  "message": "Payment received, waiting for PayAssure to split.",
+  "receiptNumber": "SEED-QAA1001",
+  "timestamp": "2026-12-29T11:13:02.123Z"
 }
 ```
 
-The endpoint also preserves `jobId`, `total`, and `status` fields for existing integrations. `status` is an immediate response field and may move independently while Daraja starts.
-
-On Daraja acceptance, polling should soon show:
-
 ```json
 {
-  "paymentId": "c...",
-  "status": "PENDING",
-  "message": "M-Pesa prompt sent. Enter your PIN on your phone.",
-  "failureReason": null,
-  "resultCode": 0,
-  "receiptNumber": null,
-  "expiresAt": "2026-12-28T19:00:00.000Z",
-  "completedAt": null,
-  "final": false
+  "eventId": "uuid-payout",
+  "eventType": "payment.payout_processing",
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "sequence": 3,
+  "status": "PAYOUT_PROCESSING",
+  "message": "PayAssure is processing the payout.",
+  "timestamp": "2026-12-29T11:13:10.123Z"
 }
 ```
 
-If Daraja cannot initiate the request:
+```json
+{
+  "eventId": "uuid-completed",
+  "eventType": "payment.completed",
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "sequence": 4,
+  "status": "COMPLETED",
+  "message": "Payout finished successfully.",
+  "receiptNumber": "SEED-QAA1001",
+  "timestamp": "2026-12-29T11:14:02.123Z"
+}
+```
 
 ```json
 {
-  "paymentId": "c...",
+  "eventId": "uuid-failed",
+  "eventType": "payment.failed",
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "sequence": 3,
   "status": "FAILED",
-  "message": "M-Pesa could not initiate the payment.",
-  "failureReason": "STK_REQUEST_FAILED",
-  "resultCode": null,
-  "receiptNumber": null,
-  "expiresAt": "2026-12-28T19:00:00.000Z",
-  "completedAt": "2026-12-28T18:55:10.000Z",
-  "final": true
+  "message": "The payment split failed.",
+  "failureStage": "split",
+  "failureReason": "Split amount mismatch",
+  "timestamp": "2026-12-29T11:13:10.123Z"
 }
 ```
 
-### Payment status
-
-- Method/path: `GET /payments/:paymentId/status`
-- Authentication: Bearer access token required.
-- Request body: none.
-- Response fields: `paymentId`, `status`, `message`, `failureReason`, `resultCode`, `receiptNumber`, `expiresAt`, `completedAt`, `final`.
-
-Example success:
-
 ```json
 {
-  "paymentId": "c...",
-  "status": "SUCCESS",
-  "message": "Payment succeeded",
-  "failureReason": null,
-  "resultCode": 0,
-  "receiptNumber": "QAA1...",
-  "expiresAt": "2026-12-28T19:00:00.000Z",
-  "completedAt": "2026-12-28T18:56:15.000Z",
-  "final": true
-}
-```
-
-Example cancelled:
-
-```json
-{
-  "paymentId": "c...",
+  "eventId": "uuid-cancelled",
+  "eventType": "payment.cancelled",
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "sequence": 2,
   "status": "CANCELLED",
   "message": "Payment cancelled by the customer.",
+  "failureStage": "payment",
   "failureReason": "CUSTOMER_CANCELLED",
-  "resultCode": 1032,
-  "receiptNumber": null,
-  "expiresAt": "2026-12-28T19:00:00.000Z",
-  "completedAt": "2026-12-28T18:56:05.000Z",
-  "final": true
+  "timestamp": "2026-12-29T11:13:10.123Z"
 }
 ```
 
-Example timeout:
-
 ```json
 {
-  "paymentId": "c...",
+  "eventId": "uuid-timeout",
+  "eventType": "payment.timeout",
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "sequence": 2,
   "status": "TIMEOUT",
   "message": "The payment prompt timed out.",
+  "failureStage": "payment",
   "failureReason": "PROMPT_TIMEOUT",
-  "resultCode": 1037,
-  "receiptNumber": null,
-  "expiresAt": "2026-12-28T19:00:00.000Z",
-  "completedAt": "2026-12-28T18:56:20.000Z",
-  "final": true
+  "timestamp": "2026-12-29T11:18:10.123Z"
 }
 ```
 
-Example failed:
+### Next.js TypeScript signature verification
 
-```json
-{
-  "paymentId": "c...",
-  "status": "FAILED",
-  "message": "The payment failed because of insufficient funds.",
-  "failureReason": "INSUFFICIENT_FUNDS",
-  "resultCode": 1,
-  "receiptNumber": null,
-  "expiresAt": "2026-12-28T19:00:00.000Z",
-  "completedAt": "2026-12-28T18:56:10.000Z",
-  "final": true
+```ts
+import crypto from 'node:crypto';
+import { NextRequest, NextResponse } from 'next/server';
+
+const seenEventIds = new Map<string, number>();
+
+export async function POST(request: NextRequest) {
+  const rawBody = await request.text();
+  const timestamp = request.headers.get('x-payassure-timestamp');
+  const signature = request.headers.get('x-payassure-signature');
+  const eventId = request.headers.get('x-payassure-event-id');
+
+  if (!timestamp || !signature || !eventId) {
+    return NextResponse.json({ error: 'Missing signature headers' }, { status: 401 });
+  }
+
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isFinite(age) || age > 300) {
+    return NextResponse.json({ error: 'Expired timestamp' }, { status: 401 });
+  }
+
+  const secret = process.env.PAYMENT_WEBHOOK_SECRET!;
+  const expected = `sha256=${crypto
+    .createHmac('sha256', secret)
+    .update(`${timestamp}.${rawBody}`)
+    .digest('hex')}`;
+
+  const supplied = Buffer.from(signature);
+  const required = Buffer.from(expected);
+  if (supplied.length !== required.length ||
+      !crypto.timingSafeEqual(supplied, required)) {
+    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
+  }
+
+  const previous = seenEventIds.get(eventId);
+  if (previous) {
+    return NextResponse.json({ acknowledged: true, duplicate: true });
+  }
+  seenEventIds.set(eventId, Date.now());
+
+  const event = JSON.parse(rawBody);
+  // Store the event by event.paymentId and publish it to the payment SSE route.
+
+  return NextResponse.json({ acknowledged: true });
 }
 ```
 
-Unknown or unauthorized payment IDs return a payment-not-found result with `status: FAILED`, `failureReason: PAYMENT_NOT_FOUND`, and `final: true`.
+### Passing the verified event to the browser
 
-### M-Pesa callback
+After verification and parsing, store the event and publish it to the browser. A minimal in-process broker:
 
-- Method/path: `POST /payments/callbacks/mpesa`
-- Authentication: Daraja webhook; no frontend bearer token. The backend processes the callback and always returns Daraja's acknowledgement response.
-- Request body: Daraja `Body.stkCallback` payload.
-- Response:
+```ts
+type PaymentSubscriber = (event: unknown) => void;
+const subscribers = new Map<string, Set<PaymentSubscriber>>();
 
-```json
-{ "ResultCode": 0, "ResultDesc": "Accepted" }
+export function subscribePayment(paymentId: string, subscriber: PaymentSubscriber) {
+  const set = subscribers.get(paymentId) ?? new Set<PaymentSubscriber>();
+  set.add(subscriber);
+  subscribers.set(paymentId, set);
+  return () => set.delete(subscriber);
+}
+
+export function publishPaymentEvent(event: {
+  paymentId: string;
+  sequence: number;
+  eventId: string;
+}) {
+  for (const subscriber of subscribers.get(event.paymentId) ?? []) {
+    subscriber(event);
+  }
+}
 ```
 
-If `MPESA_CALLBACK_SIGNATURE` is configured, callback requests must include `x-payassure-signature` matching the configured value or the SHA-256 body digest in `sha256=<hex>` form. Daraja normally does not provide a custom signature, so leave this unset unless your Daraja/proxy setup supplies/requires it.
+Then expose it using an SSE route:
+
+```text
+GET /api/payments/[paymentId]/events
+```
+
+Browser example:
+
+```ts
+const stream = new EventSource(
+  `/api/payments/${encodeURIComponent(paymentId)}/events`,
+  { withCredentials: true },
+);
+
+stream.onmessage = (message) => {
+  const event = JSON.parse(message.data) as {
+    eventId: string;
+    eventType: string;
+    paymentId: string;
+    sequence: number;
+    status: string;
+    message: string;
+    receiptNumber?: string;
+    failureStage?: string;
+    failureReason?: string;
+  };
+
+  // Apply only if event.sequence is greater than the modal's last sequence.
+};
+```
+
+SSE JSON event wire format:
+
+```text
+event: payment
+data: {"eventId":"uuid-paid","eventType":"payment.paid","paymentId":"cmy8ffu7o0009g14vl3pxibxm","sequence":2,"status":"PAID","message":"Payment received, waiting for PayAssure to split.","receiptNumber":"SEED-QAA1001","timestamp":"2026-12-29T11:13:02.123Z"}
+
+```
+
+The webhook route should acknowledge duplicate event IDs with HTTP `200` and `{"acknowledged":true,"duplicate":true}`. It should reject missing headers or invalid signatures with `401`; it should return a non-2xx response only for a receiver-side failure that should trigger backend retry.
+
+The example should use the exact backend headers `x-payassure-timestamp`; the typo-resistant `x-payassure-timestamp` spelling is required. Do not compare against a re-stringified object.
+
+Example acknowledgement response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"acknowledged":true}
+```
+
+Duplicate acknowledgement:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"acknowledged":true,"duplicate":true}
+```
+
+Do not return `200` for an invalid signature or replay timestamp. Return `401` so the backend can record the failure and retry. Backend retries occur with exponential backoff for up to five attempts. A `200`-`299` response immediately marks the event delivered.
 
 ## Statuses
 
 | Status | Meaning | Final |
 |---|---|---|
-| `INITIATING` | Payment record exists and Daraja request is being sent. | No |
-| `PENDING` | Daraja accepted the request; customer should enter PIN. | No |
-| `PROCESSING` | Backend is confirming an outcome (normally reconciliation). | No |
-| `SUCCESS` | Callback confirmed a valid successful collection. | Yes |
-| `FAILED` | Request or collection failed. | Yes |
-| `CANCELLED` | Customer dismissed/cancelled the prompt (`1032`). | Yes |
-| `TIMEOUT` | Prompt expired or Daraja reported timeout (`1037`). | Yes |
+| `INITIATING` | Payment record was created and STK push is starting | No |
+| `PENDING` | Legacy/still-pending payment state | No |
+| `PROCESSING` | Payment outcome or split is being reconciled | No |
+| `PROMPT_SENT` | Daraja accepted the push | No |
+| `PAID` | Daraja confirmed collection | No |
+| `PAYOUT_PROCESSING` | Splits exist and payouts are under way | No |
+| `COMPLETED` | All payouts successfully completed | Yes |
+| `FAILED` | Prompt, payment, split, or payout failed | Yes |
+| `CANCELLED` | Customer dismissed the prompt | Yes |
+| `TIMEOUT` | Customer did not respond or reconciliation found timeout | Yes |
+| `SUCCESS` | Legacy successful payment state | Use `COMPLETED` as the webhook success event |
 
-## Processing rule and known limitations
+## Receiving events in Next.js
 
-Daraja callbacks do not expose a reliable "PIN entered" signal. Therefore normal frontend polling will usually go `INITIATING -> PENDING -> SUCCESS/FAILED/CANCELLED/TIMEOUT`. `PROCESSING` is used only by backend reconciliation after an expired `PENDING`/`PROCESSING` payment is being queried, or by a Daraja setup that adds a provider signal; the backend should not be assumed to set it after PIN entry. Do not infer PIN entry from `PROCESSING`.
+Create a Next.js route that receives backend webhooks and another route that exposes server-sent events:
 
-The scheduled reconciliation queries expired payments with Daraja STK Query. It maps 1032 to `CANCELLED`, 1037 to `TIMEOUT`, and other nonzero outcomes to `FAILED`. Result code 0 cannot safely credit an account without callback receipt metadata, so reconciliation leaves it in `PROCESSING` while awaiting the callback receipt rather than assuming success.
+```text
+POST /api/payments/webhook
+GET  /api/payments/:paymentId/events
+```
 
-## Polling advice
+The SSE route should:
 
-- Poll every 2-3 seconds.
-- Stop immediately when `final === true`.
-- Maximum frontend duration: 5 minutes from receiving `paymentId`. The backend expiry is `expiresAt`, typically 5 minutes after creation.
-- If the maximum duration or `expiresAt` is reached but polling is still non-final: show "We are still confirming this payment. Please check your M-Pesa messages and do not pay again yet." Stop UI polling, preserve `paymentId`, and offer a later status check/retry. Do not display a payment as successful unless status is `SUCCESS`.
+- maintain a per-payment subscriber map;
+- replay the database/cache events before streaming;
+- publish events only after signature verification;
+- ignore event sequence numbers already seen;
+- close the stream after a final event;
+- set `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`.
 
-If `final` is true, use `status` rather than HTTP success to decide the result.
+For multiple Next.js instances, use Redis pub/sub or a shared database as the source of truth. Do not rely on an in-process `Map` for cross-instance delivery. Keep the backend event delivery sequential by sequence number.
 
-## Friendly messages
+## Replay endpoint
 
-| Status | Suggested UI text |
-|---|---|
-| `INITIATING` | "Starting M-Pesa payment..." |
-| `PENDING` | "Check your phone and enter your M-Pesa PIN." |
-| `PROCESSING` | "Confirming your M-Pesa payment..." |
-| `SUCCESS` | "Payment successful." |
-| `FAILED` | Use `message`, or "Payment failed. Please try again." |
-| `CANCELLED` | "Payment cancelled. You can try again." |
-| `TIMEOUT` | "The M-Pesa prompt expired. Please try again." |
+Authenticated request:
 
-## Edge cases
+```http
+GET /payments/{paymentId}/events
+Authorization: Bearer <accessToken>
+```
 
-- User closes/reloads the page: store `paymentId` with the pending transaction. On return, resume `GET /payments/:paymentId/status`.
-- Double tap: send a stable `idempotencyKey` (and preferably the same `x-payassure-idempotency-key` header) on every attempt. The backend returns the existing job/payment for the same key.
-- Polling network error: continue retrying with backoff (for example 2, 3, 5 seconds), do not mark the payment failed, and show a transient "Checking payment..." state.
-- Expired payment: stop automatic rapid polling at `expiresAt`, preserve `paymentId`, and check again after backend reconciliation. Do not create a second payment unless the user deliberately retries.
+The backend checks that the payment belongs to the authenticated driver party.
 
-## Form state machine
+Example response:
 
-| State | UI | Pay button | Cancel/retry |
-|---|---|---|---|
-| Idle | Awaiting details | Enabled | N/A |
-| `INITIATING` | "Starting M-Pesa payment..." | Disabled | Disabled |
-| `PENDING` | "Check your phone..." | Disabled | Cancel only if supported locally |
-| `PROCESSING` | "Confirming..." | Disabled | Disabled |
-| `SUCCESS` | "Payment successful." | Disabled | Retry disabled |
-| `FAILED` | Show `message` | Enabled | Retry enabled |
-| `CANCELLED` | "Payment cancelled." | Enabled | Retry enabled |
-| `TIMEOUT` | "Prompt expired." | Enabled | Retry enabled |
-
-## React/Next.js polling example
-
-```tsx
-import { useEffect, useState } from 'react';
-
-export function usePaymentStatus(paymentId: string | null, accessToken: string) {
-  const [status, setStatus] = useState<any>(null);
-
-  useEffect(() => {
-    if (!paymentId) return;
-    let stopped = false;
-    const started = Date.now();
-
-    async function poll() {
-      if (stopped || Date.now() - started >= 5 * 60 * 1000) return;
-      try {
-        const response = await fetch(
-          `${process.env.NEXT_PUBLIC_API_BASE_URL}/payments/${paymentId}/status`,
-          { headers: { Authorization: `Bearer ${accessToken}` } },
-        );
-        if (!response.ok) throw new Error('Status request failed');
-        const next = await response.json();
-        setStatus(next);
-        if (!next.final && !stopped) window.setTimeout(poll, 2500);
-      } catch {
-        if (!stopped) window.setTimeout(poll, 3000);
-      }
+```json
+{
+  "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+  "events": [
+    {
+      "eventId": "uuid-1",
+      "eventType": "payment.prompt_sent",
+      "paymentId": "cmy8ffu7o0009g14vl3pxibxm",
+      "sequence": 1,
+      "status": "PROMPT_SENT",
+      "message": "Waiting for the farmer to enter their PIN.",
+      "timestamp": "2026-12-29T11:12:12.123Z"
     }
-
-    void poll();
-    return () => {
-      stopped = true;
-    };
-  }, [paymentId, accessToken]);
-
-  return status;
+  ]
 }
 ```
 
-## Environment and CORS
+After reload or dropped SSE, call replay, sort by `sequence`, skip sequences already displayed, then reconnect to SSE. If replay returns a final event, do not reconnect.
 
-Backend variables include:
+## Initiation and idempotency
 
-- `APP_PORT` or `PORT` (default 3015)
-- `CORS_ORIGIN` comma-separated frontend origins, for example `http://localhost:3001,https://app.example.com`
-- `MPESA_ENVIRONMENT` (`sandbox` or `production`)
-- `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`
-- `MPESA_SHORTCODE`, `MPESA_PASSKEY`
-- `MPESA_CALLBACK_URL` public backend base URL
-- optional `MPESA_CALLBACK_SIGNATURE`
+Existing endpoint:
 
-Set frontend `NEXT_PUBLIC_API_BASE_URL` to the backend origin, for example `http://localhost:3015` locally. CORS must include the exact frontend origin (scheme and port).
+```http
+POST /jobs
+Authorization: Bearer <accessToken>
+x-payassure-idempotency-key: <client-generated-key>
+```
 
-## Frontend assumptions to avoid
+The key can also be provided as `idempotencyKey` in the existing job JSON body. A double tap should reuse the existing job/payment. The response contains `jobId`, `paymentId`, `total`, and `status`.
 
-- Do not assume `PENDING` means the PIN was entered.
-- Do not assume `PROCESSING` means the PIN was entered.
-- Do not treat HTTP 200 as payment success.
-- Do not treat polling timeout as backend `TIMEOUT`; it may be a frontend/network limit.
-- Daraja callback timing is asynchronous and can be lost or late; reconciliation exists for this reason.
+## Modal rules
+
+Open the modal as soon as the pay button is pressed. Keep it open and keep the form on the same page until a final event arrives.
+
+| Event/status | Modal | Primary action | Cancel/close |
+|---|---|---|---|
+| `INITIATING` | Preparing payment | Disabled | Disabled |
+| `PROMPT_SENT` | Waiting for PIN | Disabled | Disabled |
+| `PAID` | Payment received; splitting | Disabled | Disabled |
+| `PAYOUT_PROCESSING` | Processing payout | Disabled | Disabled |
+| `COMPLETED` | Show success and receipt number | Done | Enabled |
+| `FAILED` | Show failure stage/reason | Retry | Enabled |
+| `CANCELLED` | Payment cancelled | Retry | Enabled |
+| `TIMEOUT` | Payment timed out | Retry | Enabled |
+
+Do not enable navigation away during non-final states.
+
+## Friendly messages
+
+- `payment.prompt_sent`: Waiting for the farmer to enter their PIN.
+- `payment.paid`: Payment received. PayAssure is calculating the payouts.
+- `payment.payout_processing`: The split is complete. PayAssure is processing the payouts.
+- `payment.completed`: Payout completed successfully.
+- `payment.failed`: Show `failureStage` and `failureReason` clearly.
+- `payment.cancelled`: The farmer cancelled the M-Pesa prompt.
+- `payment.timeout`: The farmer did not respond before the payment expired.
+
+## Edge cases
+
+- Apply events in ascending `sequence`. Ignore a lower/equal sequence already handled.
+- Defer events delivered before the modal/SSE connection by replaying or retaining by `paymentId`.
+- Call replay after reload or reconnect.
+- Double-tap: reuse the same `x-payassure-idempotency-key`; do not create a second payment.
+- Closing and returning: call replay and only reconnect for a non-final status.
+- Duplicate webhook deliveries use the same `eventId`; make delivery idempotent.
+- Webhook endpoint should return HTTP 2xx quickly after validation and enqueue forwarding.
+- Terminal events are mutually exclusive. If `payment.cancelled` or `payment.timeout` is received, do not replace it with `payment.failed` or retry splitting/payout. A `payment.failed` webhook is valid for payment, split, or payout failures, and may include `failureStage: "payment" | "split" | "payout"`.
+- On `payment.failed`, stop reconnecting and show `failureStage` and `failureReason`; offer a retry by starting a new payment/job. Do not infer success or payout completion from a stale earlier `PAYOUT_PROCESSING` event.
+
+## Environment variables
+
+Backend:
+
+```env
+NEXTJS_PAYMENT_WEBHOOK_URL=https://your-nextjs-domain/api/payments/webhook
+PAYMENT_WEBHOOK_SECRET=replace-with-a-long-random-secret
+MPESA_CALLBACK_URL=https://api.payassure.co.ke
+```
+
+Next.js:
+
+```env
+PAYMENT_WEBHOOK_SECRET=same-secret-as-the-backend
+NEXT_PUBLIC_PAYASSURE_API_URL=https://api.payassure.co.ke
+```
+
+Set `CORS_ORIGIN` only for browser API calls. Server-to-server webhook delivery is not controlled by CORS. Use HTTPS in production.
+
+## Known limitations
+
+- The backend stores and retries events in PostgreSQL, but in-memory delivery coordination is per NestJS process. Use a shared queue/worker for strict delivery across many instances.
+- Until the final B2C callback arrives, the backend cannot prove recipient wallets received funds.
+- A `PAYOUT_PROCESSING` event means split/payout dispatch has started, not that every recipient is paid.
+- A replayed event returns stored event data; delivery attempts are not included in the replay response.
+- Existing `SUCCESS` payment status is retained for backward compatibility. Frontend payment success should rely on `COMPLETED` or `payment.completed`.

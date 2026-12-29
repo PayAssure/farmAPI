@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
+import { PaymentEventDispatcherService } from './payment-event-dispatcher.service';
 
 interface StkCallbackBody {
   Body?: {
@@ -26,20 +27,28 @@ export function mapStkResult(resultCode: number) {
   return { status: 'FAILED', failureReason: 'DARAJA_ERROR', message: 'The payment failed.' };
 }
 
+export function isProcessedStkStatus(status: string) {
+  return ['SUCCESS', 'COMPLETED', 'PAID', 'PAYOUT_PROCESSING', 'FAILED', 'CANCELLED', 'TIMEOUT'].includes(status);
+}
+
 @Injectable()
 export class PaymentOrchestrationService {
   private readonly logger = new Logger(PaymentOrchestrationService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly paymentEvents?: PaymentEventDispatcherService,
+  ) {}
 
   async processStkCallback(body: StkCallbackBody) {
     const callback = body.Body?.stkCallback;
     const checkoutRequestId = typeof callback?.CheckoutRequestID === 'string'
       ? callback.CheckoutRequestID
       : null;
+    let missingPayoutNumber: { role: string; partyId: string | null } | null = null;
 
     if (!checkoutRequestId) {
-      this.logger.warn('Rejected malformed STK callback: missing CheckoutRequestID');
+      this.logger.warn(`Rejected malformed STK callback: missing CheckoutRequestID data=${JSON.stringify(body)}`);
       return { success: false, acknowledged: true, invalid: true };
     }
 
@@ -48,6 +57,7 @@ export class PaymentOrchestrationService {
       include: { job: true },
     });
     if (!payment) {
+      this.logger.warn(`Unknown M-Pesa STK callback ignored checkoutRequestId=${checkoutRequestId} data=${JSON.stringify(body)}`);
       return { success: true, acknowledged: true };
     }
 
@@ -61,6 +71,14 @@ export class PaymentOrchestrationService {
       ? String(receiptItem.Value)
       : null;
     const resultCode = Number(callback?.ResultCode);
+    const mapped = Number.isInteger(resultCode) ? mapStkResult(resultCode) : null;
+    this.logger.log(
+      `STK CALLBACK INTERPRETED checkoutRequestId=${checkoutRequestId} paymentId=${payment.id} ` +
+      `currentStatus=${payment.status} resultCode=${Number.isInteger(resultCode) ? resultCode : 'invalid'} ` +
+      `resultDescription=${typeof callback?.ResultDesc === 'string' ? callback.ResultDesc : 'none'} ` +
+      `interpretedStatus=${mapped?.status || 'INVALID'} receivedAmount=${Number.isInteger(receivedAmount) ? receivedAmount : 'invalid'} ` +
+      `expectedAmount=${payment.amount} receipt=${receiptNumber || 'none'}`,
+    );
     const eventKey = createHash('sha256')
       .update(JSON.stringify({
         checkoutRequestId,
@@ -71,7 +89,7 @@ export class PaymentOrchestrationService {
       .digest('hex');
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction(async (tx) => {
         await tx.callbackEvent.create({
           data: {
             eventKey: `stk:${eventKey}`,
@@ -81,8 +99,16 @@ export class PaymentOrchestrationService {
           },
         });
 
-        if (['SUCCESS', 'FAILED', 'CANCELLED', 'TIMEOUT'].includes(payment.status)) {
-          return { success: payment.status === 'SUCCESS', status: payment.status, duplicate: true };
+        if (isProcessedStkStatus(payment.status)) {
+          this.logger.log(
+            `STK CALLBACK DUPLICATE IGNORED paymentId=${payment.id} checkoutRequestId=${checkoutRequestId} ` +
+            `currentStatus=${payment.status} callbackResultCode=${Number.isInteger(resultCode) ? resultCode : 'invalid'}`,
+          );
+          return {
+            success: ['SUCCESS', 'COMPLETED', 'PAID', 'PAYOUT_PROCESSING'].includes(payment.status),
+            status: payment.status,
+            duplicate: true,
+          };
         }
 
         if (!Number.isInteger(resultCode) || resultCode !== 0) {
@@ -118,7 +144,12 @@ export class PaymentOrchestrationService {
               },
             },
           });
-          return { success: false, status };
+          return {
+            success: false,
+            status,
+            failureReason: failureReason ?? undefined,
+            message,
+          };
         }
 
         if (!Number.isInteger(receivedAmount) || receivedAmount !== payment.amount) {
@@ -159,6 +190,11 @@ export class PaymentOrchestrationService {
           }
         }
 
+        this.logger.log(
+          `STK CALLBACK SUCCESS paymentId=${payment.id} checkoutRequestId=${checkoutRequestId} ` +
+          `collected=${receivedAmount} expected=${payment.amount} receipt=${receiptNumber || 'none'}`,
+        );
+
         const job = await tx.job.findUnique({ where: { id: payment.jobId } });
         if (!job) {
           throw new Error('Payment job was not found');
@@ -178,18 +214,27 @@ export class PaymentOrchestrationService {
           throw new Error('Job parties are incomplete');
         }
 
-        const owner = await tx.party.findUnique({ where: { id: tractor.ownerPartyId } });
-        const driver = await tx.party.findUnique({ where: { id: job.driverId } });
-        const sacco = await tx.party.findUnique({ where: { id: farmer.saccoId } });
+        const owner = await tx.party.findUnique({
+          where: { id: tractor.ownerPartyId },
+          include: { user: { select: { payoutNumber: true } } },
+        });
+        const driver = await tx.party.findUnique({
+          where: { id: job.driverId },
+          include: { user: { select: { payoutNumber: true } } },
+        });
+        const sacco = await tx.party.findUnique({
+          where: { id: farmer.saccoId },
+          include: { user: { select: { payoutNumber: true } } },
+        });
         const aggregator = await tx.fixedPartySetting.findUnique({ where: { id: 'aggregator' } });
         const platform = await tx.fixedPartySetting.findUnique({ where: { id: 'platform' } });
 
         const shares = [
-          { role: 'TRACTOR_OWNER' as const, partyId: owner?.id ?? null, party: owner, amount: rateCard.tractorOwnerPerAcre * job.acres, payout: true },
-          { role: 'DRIVER' as const, partyId: driver?.id ?? null, party: driver, amount: rateCard.driverPerAcre * job.acres, payout: true },
-          { role: 'SACCO' as const, partyId: sacco?.id ?? null, party: sacco, amount: rateCard.saccoPerAcre * job.acres, payout: true },
-          { role: 'AGGREGATOR' as const, partyId: null, party: aggregator, amount: rateCard.aggregatorPerAcre * job.acres, payout: false },
-          { role: 'PLATFORM' as const, partyId: null, party: platform, amount: rateCard.platformPerAcre * job.acres, payout: false },
+          { role: 'TRACTOR_OWNER' as const, partyId: owner?.id ?? null, party: owner, partyName: owner?.name ?? null, payoutNumber: owner?.user?.payoutNumber ?? owner?.mpesaPayoutNumber ?? null, amount: rateCard.tractorOwnerPerAcre * job.acres, payout: true },
+          { role: 'DRIVER' as const, partyId: driver?.id ?? null, party: driver, partyName: driver?.name ?? null, payoutNumber: driver?.user?.payoutNumber ?? driver?.mpesaPayoutNumber ?? null, amount: rateCard.driverPerAcre * job.acres, payout: true },
+          { role: 'SACCO' as const, partyId: sacco?.id ?? null, party: sacco, partyName: sacco?.name ?? null, payoutNumber: sacco?.user?.payoutNumber ?? sacco?.mpesaPayoutNumber ?? null, amount: rateCard.saccoPerAcre * job.acres, payout: true },
+          { role: 'AGGREGATOR' as const, partyId: null, party: aggregator, partyName: aggregator?.name ?? null, payoutNumber: aggregator?.mpesaPayoutNumber ?? null, amount: rateCard.aggregatorPerAcre * job.acres, payout: false },
+          { role: 'PLATFORM' as const, partyId: null, party: platform, partyName: platform?.name ?? null, payoutNumber: platform?.mpesaPayoutNumber ?? null, amount: rateCard.platformPerAcre * job.acres, payout: false },
         ];
         const allocatedAmount = shares.reduce((sum, share) => sum + share.amount, 0);
         if (allocatedAmount !== payment.amount) {
@@ -204,10 +249,49 @@ export class PaymentOrchestrationService {
           throw new Error('Split amount mismatch');
         }
 
+        await tx.jobPayoutLog.create({
+          data: {
+            jobId: job.id,
+            paymentId: payment.id,
+            eventType: 'PAYOUT_ALLOCATION_CREATED',
+            status: 'ALLOCATION_READY',
+            collectedAmount: payment.amount,
+            allocatedAmount,
+            details: {
+              jobId: job.id,
+              paymentId: payment.id,
+              acres: job.acres,
+              collectedAmount: payment.amount,
+              allocatedAmount,
+              difference: payment.amount - allocatedAmount,
+              parties: shares.map((share) => ({
+                role: share.role,
+                partyId: share.partyId,
+                partyName: share.partyName,
+                payoutNumber: share.payoutNumber,
+                amount: share.amount,
+                payoutRequired: share.payout,
+              })),
+            } as Prisma.InputJsonValue,
+          },
+        });
+        this.logger.log(
+          `PAYOUT ALLOCATION jobId=${job.id} paymentId=${payment.id} acres=${job.acres} ` +
+          `collected=${payment.amount} allocated=${allocatedAmount} difference=${payment.amount - allocatedAmount} ` +
+          JSON.stringify(shares.map((share) => ({
+            role: share.role,
+            partyId: share.partyId,
+            partyName: share.partyName,
+            payoutNumber: share.payoutNumber,
+            amount: share.amount,
+            payoutRequired: share.payout,
+          }))),
+        );
+
         await tx.payment.update({
           where: { id: payment.id },
           data: {
-            status: 'SUCCESS',
+            status: 'PAID',
             expectedAmount: payment.amount,
             receivedAmount,
             receiptNumber: receiptNumber || undefined,
@@ -259,10 +343,15 @@ export class PaymentOrchestrationService {
               payoutSnapshot: {
                 role: share.role,
                 amount: share.amount,
+                partyId: share.partyId,
+                partyName: share.partyName,
+                payoutNumber: share.payoutNumber,
+                payoutRequired: share.payout,
+                acres: job.acres,
+                totalAmount: payment.amount,
               },
             },
           });
-
           await tx.ledgerEntry.create({
             data: {
               paymentId: payment.id,
@@ -278,38 +367,181 @@ export class PaymentOrchestrationService {
           });
 
           if (share.payout) {
-            if (!share.party?.mpesaPayoutNumber) {
+            if (!share.payoutNumber) {
+              missingPayoutNumber = { role: share.role, partyId: share.partyId };
               await tx.payout.create({
                 data: {
                   splitId: split.id,
                   status: 'REQUIRES_REVIEW',
                   amount: share.amount,
                   phoneSnapshot: null,
-                  payoutDetails: { reason: 'Recipient payout number is missing' },
+                  payoutDetails: {
+                    reason: 'Recipient payout number is missing',
+                    partyId: share.partyId,
+                    partyName: share.partyName,
+                    role: share.role,
+                  },
                 },
               });
+              await tx.jobPayoutLog.create({
+                data: {
+                  jobId: job.id,
+                  paymentId: payment.id,
+                  payoutId: null,
+                  eventType: 'PAYOUT_NUMBER_MISSING',
+                  status: 'REQUIRES_REVIEW',
+                  collectedAmount: payment.amount,
+                  allocatedAmount,
+                  payoutAmount: share.amount,
+                  partyRole: share.role,
+                  partyId: share.partyId,
+                  partyName: share.partyName,
+                  payoutNumber: null,
+                  details: {
+                    reason: 'Recipient payout number is missing',
+                    role: share.role,
+                    partyId: share.partyId,
+                    partyName: share.partyName,
+                    amount: share.amount,
+                  } as Prisma.InputJsonValue,
+                },
+              });
+              this.logger.warn(
+                `PAYOUT NUMBER MISSING jobId=${job.id} paymentId=${payment.id} role=${share.role} ` +
+                `partyId=${share.partyId || 'none'} partyName=${share.partyName || 'none'} amount=${share.amount}`,
+              );
               continue;
             }
 
-            await tx.payout.upsert({
+            const payout = await tx.payout.upsert({
               where: { splitId: split.id },
               update: {},
               create: {
                 splitId: split.id,
                 status: 'QUEUED',
                 amount: share.amount,
-                phoneSnapshot: share.party.mpesaPayoutNumber,
+                phoneSnapshot: share.payoutNumber,
               },
             });
+            await tx.jobPayoutLog.create({
+              data: {
+                jobId: job.id,
+                paymentId: payment.id,
+                payoutId: payout.id,
+                eventType: 'PAYOUT_QUEUED',
+                status: 'QUEUED',
+                collectedAmount: payment.amount,
+                allocatedAmount,
+                payoutAmount: share.amount,
+                partyRole: share.role,
+                partyId: share.partyId,
+                partyName: share.partyName,
+                payoutNumber: share.payoutNumber,
+                details: {
+                  role: share.role,
+                  partyId: share.partyId,
+                  partyName: share.partyName,
+                  payoutNumber: share.payoutNumber,
+                  amount: share.amount,
+                  acres: job.acres,
+                  collectedAmount: payment.amount,
+                  allocatedAmount,
+                } as Prisma.InputJsonValue,
+              },
+            });
+            this.logger.log(
+              `PAYOUT QUEUE jobId=${job.id} paymentId=${payment.id} payoutId=${payout.id} role=${share.role} ` +
+              `partyId=${share.partyId || 'none'} partyName=${share.partyName || 'none'} ` +
+              `payoutNumber=${share.payoutNumber} amount=${share.amount}`,
+            );
           }
         }
 
         await tx.job.update({ where: { id: job.id }, data: { status: 'SPLIT_COMPLETED' } });
-        return { success: true, status: 'SPLIT_COMPLETED' };
-      });
+        return {
+          success: true,
+          status: 'SPLIT_COMPLETED',
+          receiptNumber: receiptNumber || undefined,
+        };
+      }, { maxWait: 10_000, timeout: 30_000 });
+
+      if (this.paymentEvents) {
+        const payoutNumberMissing = missingPayoutNumber as { role: string; partyId: string | null } | null;
+        if ('status' in result &&
+            (result.status === 'FAILED' || result.status === 'CANCELLED' || result.status === 'TIMEOUT')) {
+          await this.paymentEvents.emit({
+            paymentId: payment.id,
+            eventType: result.status === 'CANCELLED'
+              ? 'payment.cancelled'
+              : result.status === 'TIMEOUT'
+                ? 'payment.timeout'
+                : 'payment.failed',
+            status: result.status,
+            message: 'message' in result && typeof result.message === 'string'
+              ? result.message
+              : result.status === 'CANCELLED'
+                ? 'Payment cancelled by the customer.'
+                : result.status === 'TIMEOUT'
+                  ? 'The payment prompt timed out.'
+                  : 'The payment failed.',
+            failureStage: 'payment',
+            failureReason: 'failureReason' in result && typeof result.failureReason === 'string'
+              ? result.failureReason
+              : result.status === 'CANCELLED'
+                ? 'CUSTOMER_CANCELLED'
+                : result.status === 'TIMEOUT'
+                  ? 'PROMPT_TIMEOUT'
+                  : 'DARAJA_ERROR',
+          });
+        } else if ('mismatch' in result && result.mismatch) {
+          await this.paymentEvents.emit({
+            paymentId: payment.id,
+            eventType: 'payment.failed',
+            status: 'FAILED',
+            message: 'The collected amount did not match the job total.',
+            failureStage: 'payment',
+            failureReason: 'M-PESA_AMOUNT_MISMATCH',
+          });
+        } else if (result.status === 'SPLIT_COMPLETED') {
+          await this.paymentEvents.emit({
+            paymentId: payment.id,
+            eventType: 'payment.paid',
+            status: 'PAID',
+            message: 'Payment received, waiting for PayAssure to split.',
+            receiptNumber: 'receiptNumber' in result ? result.receiptNumber : undefined,
+          });
+          await this.paymentEvents.emit({
+            paymentId: payment.id,
+            eventType: 'payment.payout_processing',
+            status: 'PAYOUT_PROCESSING',
+            message: 'PayAssure is processing the payout.',
+          });
+          if (payoutNumberMissing) {
+            await this.paymentEvents.emit({
+              paymentId: payment.id,
+              eventType: 'payment.failed',
+              status: 'FAILED',
+              message: 'The payout failed because a recipient payout number is missing.',
+              failureStage: 'payout',
+              failureReason: `Missing payout number for ${payoutNumberMissing.role}`,
+            });
+          }
+        }
+      }
+      return result;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         return { success: true, acknowledged: true, duplicate: true };
+      }
+      if (this.paymentEvents) {
+        await this.paymentEvents.emit({
+          paymentId: payment.id,
+          eventType: 'payment.failed',
+          status: 'FAILED',
+          message: 'The payment split failed.',
+          failureStage: 'split',
+          failureReason: error instanceof Error ? error.message : 'Payment split failed',
+        });
       }
       throw error;
     }

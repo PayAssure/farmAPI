@@ -29,6 +29,7 @@ COPY --chown=node:node --from=build /app/package*.json ./
 COPY --chown=node:node --from=build /app/node_modules ./node_modules
 COPY --chown=node:node --from=build /app/dist ./dist
 COPY --chown=node:node --from=build /app/prisma ./prisma
+COPY --chown=node:node scripts/start-api.sh ./scripts/start-api.sh
 COPY --chown=node:node documentation/openapi.json ./documentation/openapi.json
 
 USER node

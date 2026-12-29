@@ -47,7 +47,13 @@ export class PartiesController {
     const hash = crypto.createHash('sha256').update(body.code).digest('hex');
     if (hash !== request.verificationCodeHash) throw new BadRequestException('Invalid verification code');
     const newDetails = request.newDetails as { mpesaPayoutNumber: string };
-    await this.prisma.party.update({ where: { id }, data: { mpesaPayoutNumber: newDetails.mpesaPayoutNumber } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.party.update({ where: { id }, data: { mpesaPayoutNumber: newDetails.mpesaPayoutNumber } });
+      await tx.user.updateMany({
+        where: { partyId: id },
+        data: { payoutNumber: newDetails.mpesaPayoutNumber },
+      });
+    });
     return this.prisma.payoutDetailChangeRequest.update({ where: { id: request.id }, data: { status: 'VERIFIED', verifiedAt: new Date() } });
   }
 

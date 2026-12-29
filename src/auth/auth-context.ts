@@ -7,4 +7,6 @@ export interface AuthenticatedParty {
   partyRole: PartyRole | null;
   status: string;
   tokenVersion: number;
+  jti?: string;
+  type?: 'access' | 'refresh';
 }

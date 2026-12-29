@@ -7,11 +7,11 @@ const prisma = new PrismaClient();
 
 async function main() {
   const demoUsers = [
-    { id: 'user_sacco_seed', username: 'demo-sacco', email: 'sacco@payassure.farm', password: 'SaccoPass123!', partyId: 'party_sacco_seed' },
-    { id: 'user_owner_seed', username: 'demo-owner', email: 'owner@payassure.farm', password: 'OwnerPass123!', partyId: 'party_owner_seed_1' },
-    { id: 'user_owner_pending_seed', username: 'pending-owner', email: 'pending-owner@payassure.farm', password: 'PendingOwner123!', partyId: 'party_owner_seed_2' },
-    { id: 'user_driver_seed_1', username: 'demo-driver-1', email: 'driver1@payassure.farm', password: 'DriverPass123!', partyId: 'party_driver_seed_1' },
-    { id: 'user_driver_seed_2', username: 'demo-driver-2', email: 'driver2@payassure.farm', password: 'DriverPass123!', partyId: 'party_driver_seed_2' },
+    { id: 'user_sacco_seed', username: 'demo-sacco', email: 'sacco@payassure.farm', password: 'SaccoPass123!', partyId: 'party_sacco_seed', payoutNumber: '254700000004' },
+    { id: 'user_owner_seed', username: 'demo-owner', email: 'owner@payassure.farm', password: 'OwnerPass123!', partyId: 'party_owner_seed_1', payoutNumber: '254700000021' },
+    { id: 'user_owner_pending_seed', username: 'pending-owner', email: 'pending-owner@payassure.farm', password: 'PendingOwner123!', partyId: 'party_owner_seed_2', payoutNumber: '254700000022' },
+    { id: 'user_driver_seed_1', username: 'demo-driver-1', email: 'driver1@payassure.farm', password: 'DriverPass123!', partyId: 'party_driver_seed_1', payoutNumber: '254700000031' },
+    { id: 'user_driver_seed_2', username: 'demo-driver-2', email: 'driver2@payassure.farm', password: 'DriverPass123!', partyId: 'party_driver_seed_2', payoutNumber: '254700000032' },
   ] as const;
 
   const existingDemoUser = await prisma.user.findFirst({
@@ -91,7 +91,7 @@ async function main() {
   for (const demoUser of demoUsers) {
     const passwordHash = await bcrypt.hash(demoUser.password, 10);
     await prisma.user.create({
-      data: { id: demoUser.id, username: demoUser.username, email: demoUser.email, passwordHash, role: 'USER', isActive: true, partyId: demoUser.partyId },
+      data: { id: demoUser.id, username: demoUser.username, email: demoUser.email, passwordHash, role: 'USER', isActive: true, partyId: demoUser.partyId, payoutNumber: demoUser.payoutNumber },
     });
   }
 

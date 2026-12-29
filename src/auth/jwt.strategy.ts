@@ -10,6 +10,8 @@ interface JwtPayload {
   partyRole?: string | null;
   status?: string;
   tokenVersion: number;
+  jti?: string;
+  type?: 'access' | 'refresh';
 }
 
 @Injectable()
@@ -23,6 +25,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
+    if (payload.type === 'refresh') {
+      throw new UnauthorizedException('Refresh tokens cannot access protected resources');
+    }
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       select: { isActive: true, refreshTokenVersion: true },
@@ -33,6 +38,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!user.isActive) throw new ForbiddenException('Account is inactive');
     if (payload.tokenVersion !== user.refreshTokenVersion) {
       throw new UnauthorizedException('Invalid or revoked access token');
+    }
+    if (payload.jti) {
+      const blacklisted = await this.prisma.blacklistedToken.findUnique({
+        where: { jti: payload.jti },
+        select: { jti: true },
+      });
+      if (blacklisted) throw new UnauthorizedException('Invalid or revoked access token');
     }
     return payload;
   }

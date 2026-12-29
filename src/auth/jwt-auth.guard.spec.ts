@@ -61,6 +61,10 @@ test('JWT guard rejects missing tokens and accepts valid bearer tokens', async (
     const endpoint = `http://127.0.0.1:${address.port}/protected`;
     const unauthorized = await fetch(endpoint);
     assert.equal(unauthorized.status, 401);
+    assert.deepEqual(await unauthorized.json(), {
+      errorCode: 'AUTH_TOKEN_REQUIRED',
+      message: 'Authorization bearer access token is required.',
+    });
 
     const secret = process.env.JWT_SECRET || 'payassure-farm-dev-secret';
     const accessToken = jwt.sign({ sub: 'seeded-user', role: 'USER', tokenVersion: 0 }, secret, { noTimestamp: true });

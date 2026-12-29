@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { MpesaService } from './mpesa.service';
+import { PaymentEventDispatcherService } from './payment-event-dispatcher.service';
 
 @Injectable()
 export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
@@ -12,6 +13,7 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mpesa: MpesaService,
+    private readonly paymentEvents: PaymentEventDispatcherService,
   ) {}
 
   onModuleInit() {
@@ -55,7 +57,18 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
             { status: 'PENDING', nextRetryAt: { lte: now } },
           ],
         },
-        include: { split: true },
+        include: {
+          split: {
+            include: {
+              payment: { select: { id: true, jobId: true, amount: true } },
+              party: {
+                include: {
+                  user: { select: { payoutNumber: true } },
+                },
+              },
+            },
+          },
+        },
         take: 10,
         orderBy: { createdAt: 'asc' },
       });
@@ -85,6 +98,51 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
               leaseExpiresAt: null,
               payoutDetails: { reason: 'Recipient payout number is missing' },
             },
+          });
+          await this.prisma.split.update({
+            where: { id: payout.splitId },
+            data: {
+              payoutStatus: 'REQUIRES_REVIEW',
+              payoutDetails: { reason: 'Recipient payout number is missing' },
+            },
+          });
+          await this.prisma.payment.update({
+            where: { id: payout.split.paymentId },
+            data: {
+              status: 'FAILED',
+              failureStage: 'payout',
+              failureReason: 'Missing payout number',
+              statusMessage: 'The payout failed because a recipient payout number is missing.',
+              completedAt: new Date(),
+            },
+          });
+          await this.prisma.jobPayoutLog.create({
+            data: {
+              jobId: payout.split.payment.jobId,
+              paymentId: payout.split.payment.id,
+              payoutId: payout.id,
+              eventType: 'PAYOUT_NUMBER_MISSING',
+              status: 'REQUIRES_REVIEW',
+              collectedAmount: payout.split.payment.amount,
+              payoutAmount: payout.amount,
+              partyRole: payout.split.partyRole,
+              partyId: payout.split.partyId,
+              partyName: payout.split.party?.name ?? null,
+              payoutNumber: null,
+              details: { reason: 'Recipient payout number is missing' } as Prisma.InputJsonValue,
+            },
+          });
+          this.logger.warn(
+            `PAYOUT NUMBER MISSING payoutId=${payout.id} jobId=${payout.split.payment.jobId} ` +
+            `paymentId=${payout.split.payment.id} role=${payout.split.partyRole} amount=${payout.amount}`,
+          );
+          await this.paymentEvents.emit({
+            paymentId: payout.split.paymentId,
+            eventType: 'payment.failed',
+            status: 'FAILED',
+            message: 'The payout failed because a recipient payout number is missing.',
+            failureStage: 'payout',
+            failureReason: `Missing payout number for ${payout.split.partyRole}`,
           });
           continue;
         }
@@ -131,6 +189,39 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
                 providerResponse: response as Prisma.InputJsonValue,
               },
             });
+            await tx.jobPayoutLog.create({
+              data: {
+                jobId: payout.split.payment.jobId,
+                paymentId: payout.split.payment.id,
+                payoutId: payout.id,
+                eventType: 'PAYOUT_DISPATCHED',
+                status: 'SUBMITTED',
+                collectedAmount: payout.split.payment.amount,
+                payoutAmount: payout.amount,
+                partyRole: payout.split.partyRole,
+                partyId: payout.split.partyId,
+                partyName: payout.split.party?.name ?? null,
+                payoutNumber: payout.phoneSnapshot,
+                details: {
+                  role: payout.split.partyRole,
+                  partyId: payout.split.partyId,
+                  partyName: payout.split.party?.name ?? null,
+                  payoutNumber: payout.phoneSnapshot,
+                  amount: payout.amount,
+                  attemptCount: payout.attemptCount + 1,
+                  conversationId,
+                  originatorId,
+                  providerResponse: response,
+                } as Prisma.InputJsonValue,
+              },
+            });
+            this.logger.log(
+              `PAYOUT DISPATCHED payoutId=${payout.id} jobId=${payout.split.payment.jobId} ` +
+              `paymentId=${payout.split.payment.id} role=${payout.split.partyRole} ` +
+              `partyId=${payout.split.partyId || 'none'} partyName=${payout.split.party?.name || 'none'} ` +
+              `payoutNumber=${payout.phoneSnapshot} amount=${payout.amount} ` +
+              `conversationId=${conversationId || 'none'} originatorId=${originatorId || 'none'}`,
+            );
           });
         } catch (error) {
           const message = error instanceof Error ? error.message : 'M-Pesa payout dispatch failed';
@@ -144,28 +235,135 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
                 payoutDetails: { reason: 'Provider response or payout reference conflict', error: message },
               },
             });
+            await this.prisma.split.update({
+              where: { id: payout.splitId },
+              data: {
+                payoutStatus: 'REQUIRES_REVIEW',
+                payoutDetails: { reason: 'Provider response or payout reference conflict', error: message },
+              },
+            });
+            await this.prisma.payment.update({
+              where: { id: payout.split.paymentId },
+              data: {
+                status: 'FAILED',
+                failureStage: 'payout',
+                failureReason: message,
+                statusMessage: 'The payout failed and requires review.',
+                completedAt: new Date(),
+              },
+            });
+            await this.prisma.jobPayoutLog.create({
+              data: {
+                jobId: payout.split.payment.jobId,
+                paymentId: payout.split.payment.id,
+                payoutId: payout.id,
+                eventType: 'PAYOUT_DISPATCH_REVIEW',
+                status: 'REQUIRES_REVIEW',
+                collectedAmount: payout.split.payment.amount,
+                payoutAmount: payout.amount,
+                partyRole: payout.split.partyRole,
+                partyId: payout.split.partyId,
+                partyName: payout.split.party?.name ?? null,
+                payoutNumber: payout.phoneSnapshot,
+                details: { reason: 'Provider response or payout reference conflict', error: message } as Prisma.InputJsonValue,
+              },
+            });
+            this.logger.error(
+              `PAYOUT REQUIRES REVIEW payoutId=${payout.id} jobId=${payout.split.payment.jobId} ` +
+              `paymentId=${payout.split.payment.id} role=${payout.split.partyRole} ` +
+              `payoutNumber=${payout.phoneSnapshot} amount=${payout.amount} error=${message}`,
+            );
+            await this.paymentEvents.emit({
+              paymentId: payout.split.paymentId,
+              eventType: 'payment.failed',
+              status: 'FAILED',
+              message: 'The payout failed and requires review.',
+              failureStage: 'payout',
+              failureReason: message,
+            });
             continue;
           }
           await this.prisma.$transaction(async (tx) => {
+            const exhausted = payout.attemptCount >= 5;
             await tx.payout.update({
               where: { id: payout.id },
               data: {
-                status: 'QUEUED',
+                status: exhausted ? 'FAILED' : 'QUEUED',
                 claimedAt: null,
                 leaseExpiresAt: null,
-                nextRetryAt: new Date(Date.now() + 60_000),
+                nextRetryAt: exhausted ? null : new Date(Date.now() + 60_000),
               },
             });
+            if (exhausted) {
+              await tx.split.update({
+                where: { id: payout.splitId },
+                data: {
+                  payoutStatus: 'FAILED',
+                  payoutDetails: { reason: 'Maximum payout retry attempts reached', error: message },
+                },
+              });
+              await tx.payment.update({
+                where: { id: payout.split.paymentId },
+                data: {
+                  status: 'FAILED',
+                  failureStage: 'payout',
+                  failureReason: message,
+                  statusMessage: 'The payout failed after the maximum retry attempts.',
+                  completedAt: new Date(),
+                },
+              });
+            }
             await tx.payoutAttempt.create({
               data: {
                 payoutId: payout.id,
                 attemptKey: `payout:${payout.id}:attempt:${payout.attemptCount + 1}`,
-                status: 'QUEUED',
+                status: exhausted ? 'FAILED' : 'QUEUED',
                 errorMessage: message,
               },
             });
+            await tx.jobPayoutLog.create({
+              data: {
+                jobId: payout.split.payment.jobId,
+                paymentId: payout.split.payment.id,
+                payoutId: payout.id,
+                eventType: 'PAYOUT_DISPATCH_FAILED',
+                status: exhausted ? 'FAILED' : 'QUEUED',
+                collectedAmount: payout.split.payment.amount,
+                payoutAmount: payout.amount,
+                partyRole: payout.split.partyRole,
+                partyId: payout.split.partyId,
+                partyName: payout.split.party?.name ?? null,
+                payoutNumber: payout.phoneSnapshot,
+                details: {
+                  error: message,
+                  retryAt: exhausted ? null : new Date(Date.now() + 60_000).toISOString(),
+                  attemptCount: payout.attemptCount + 1,
+                } as Prisma.InputJsonValue,
+              },
+            });
+            if (exhausted) {
+              await tx.job.update({
+                where: { id: payout.split.payment.jobId },
+                data: { status: 'FAILED' },
+              });
+            }
           });
-          this.logger.warn(`Payout ${payout.id} dispatch failed and was queued for retry`);
+          if (payout.attemptCount >= 5) {
+            await this.paymentEvents.emit({
+              paymentId: payout.split.paymentId,
+              eventType: 'payment.failed',
+              status: 'FAILED',
+              message: 'The payout failed after the maximum retry attempts.',
+              failureStage: 'payout',
+              failureReason: message,
+            });
+          }
+          this.logger.warn(
+            `PAYOUT DISPATCH FAILED payoutId=${payout.id} jobId=${payout.split.payment.jobId} ` +
+            `paymentId=${payout.split.payment.id} role=${payout.split.partyRole} ` +
+            `payoutNumber=${payout.phoneSnapshot} amount=${payout.amount} ` +
+            `${payout.attemptCount >= 5 ? 'retry=no attempts exhausted' : 'retryIn=60s'} error=${message}`,
+          );
         }
       }
     } finally {

@@ -2,26 +2,46 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundEx
 import { JwtService } from '@nestjs/jwt';
 import { PartyRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
-import { randomInt } from 'crypto';
+import { createHash, randomInt, randomUUID } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 import { EmailService } from './email.service';
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private readonly accessTokenSeconds = 10 * 60;
+  private readonly refreshTokenSeconds = 30 * 60;
 
   constructor(private prisma: PrismaService, private jwt: JwtService, private email: EmailService) {}
 
-  async register(username: string, email: string, password: string) {
+  async register(username: string, email: string, password: string, payoutNumber?: string) {
     const passwordHash = await bcrypt.hash(password, 10);
-    const user = await this.prisma.user.create({ data: { username, email, passwordHash } });
-    return { id: user.id, username: user.username, email: user.email, role: user.role };
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await this.prisma.user.create({ data: { username, email: normalizedEmail, passwordHash, payoutNumber } });
+    return { id: user.id, username: user.username, email: user.email, role: user.role, payoutNumber: user.payoutNumber };
   }
 
   async login(email: string, password: string) {
-    const user = await this.prisma.user.findUnique({ where: { email }, include: { party: true } });
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials');
-    if (!user.isActive) throw new ForbiddenException('Account is inactive');
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail }, include: { party: true } });
+    if (!user) {
+      throw new UnauthorizedException({
+        errorCode: 'INVALID_EMAIL',
+        message: 'Email address is invalid or not registered.',
+      });
+    }
+    if (!(await bcrypt.compare(password, user.passwordHash))) {
+      throw new UnauthorizedException({
+        errorCode: 'WRONG_PASSWORD',
+        message: 'Password is incorrect.',
+      });
+    }
+    if (!user.isActive) {
+      throw new ForbiddenException({
+        errorCode: 'ACCOUNT_INACTIVE',
+        message: 'Account is inactive.',
+      });
+    }
 
     const party = user.party;
     const status = !party
@@ -49,20 +69,21 @@ export class AuthService {
             : ownerStatus === 'PENDING'
               ? 'pending'
               : 'not_allowed';
-    const expiresIn = 60 * 60;
-
-    const accessToken = await this.jwt.signAsync({
-      sub: user.id,
-      role: user.role,
-      partyId: user.partyId,
-      partyRole: party?.role ?? null,
-      status,
-      tokenVersion: user.refreshTokenVersion,
+    const tokens = await this.createTokenPair(user.id, user.role, party?.role ?? null, user.partyId, status, user.refreshTokenVersion);
+    await this.prisma.refreshSession.create({
+      data: {
+        userId: user.id,
+        jti: tokens.refreshJti,
+        tokenHash: this.hashToken(tokens.refreshToken),
+        expiresAt: new Date(Date.now() + this.refreshTokenSeconds * 1000),
+      },
     });
 
     return {
-      accessToken,
-      expiresIn,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresIn: this.accessTokenSeconds,
+      refreshExpiresIn: this.refreshTokenSeconds,
       mustChangePassword: user.mustChangePassword,
       user: {
         id: user.id,
@@ -76,6 +97,124 @@ export class AuthService {
     };
   }
 
+  private hashToken(token: string) {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  private async createTokenPair(
+    userId: string,
+    role: string,
+    partyRole: PartyRole | null,
+    partyId: string | null,
+    status: string,
+    tokenVersion: number,
+  ) {
+    const accessJti = randomUUID();
+    const refreshJti = randomUUID();
+    const accessToken = await this.jwt.signAsync(
+      {
+        sub: userId,
+        role,
+        partyId,
+        partyRole,
+        status,
+        tokenVersion,
+        jti: accessJti,
+        type: 'access',
+      },
+      { expiresIn: this.accessTokenSeconds },
+    );
+    const refreshToken = await this.jwt.signAsync(
+      {
+        sub: userId,
+        role,
+        partyId,
+        partyRole,
+        status,
+        tokenVersion,
+        jti: refreshJti,
+        type: 'refresh',
+      },
+      { expiresIn: this.refreshTokenSeconds },
+    );
+    return { accessToken, refreshToken, accessJti, refreshJti };
+  }
+
+  async refresh(refreshToken: string) {
+    let payload: {
+      sub: string;
+      role: string;
+      partyId: string | null;
+      partyRole: PartyRole | null;
+      status: string;
+      tokenVersion: number;
+      jti: string;
+      type: 'refresh';
+    };
+    try {
+      payload = await this.jwt.verifyAsync(refreshToken);
+    } catch {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+    if (payload.type !== 'refresh') throw new UnauthorizedException('Invalid or expired refresh token');
+
+    const now = new Date();
+    const tokenHash = this.hashToken(refreshToken);
+    const session = await this.prisma.refreshSession.findUnique({
+      where: { tokenHash },
+      include: { user: { select: { id: true, isActive: true, refreshTokenVersion: true } } },
+    });
+    if (
+      !session ||
+      session.revokedAt ||
+      session.expiresAt <= now ||
+      session.jti !== payload.jti ||
+      session.userId !== payload.sub ||
+      !session.user.isActive ||
+      session.user.refreshTokenVersion !== payload.tokenVersion
+    ) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+    const blacklisted = await this.prisma.blacklistedToken.findUnique({
+      where: { jti: payload.jti },
+      select: { jti: true },
+    });
+    if (blacklisted) throw new UnauthorizedException('Invalid or expired refresh token');
+
+    const tokens = await this.createTokenPair(
+      payload.sub,
+      payload.role,
+      payload.partyRole,
+      payload.partyId,
+      payload.status,
+      payload.tokenVersion,
+    );
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.refreshSession.update({
+        where: { id: session.id },
+        data: { revokedAt: now },
+      });
+      await transaction.blacklistedToken.create({
+        data: { jti: payload.jti, expiresAt: session.expiresAt },
+      });
+      await transaction.refreshSession.create({
+        data: {
+          userId: payload.sub,
+          jti: tokens.refreshJti,
+          tokenHash: this.hashToken(tokens.refreshToken),
+          expiresAt: new Date(Date.now() + this.refreshTokenSeconds * 1000),
+        },
+      });
+    });
+
+    return {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresIn: this.accessTokenSeconds,
+      refreshExpiresIn: this.refreshTokenSeconds,
+    };
+  }
+
   async getProfile(userId: string, tokenPartyId: string | null, tokenPartyRole: PartyRole | null) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -85,6 +224,7 @@ export class AuthService {
         email: true,
         mustChangePassword: true,
         partyId: true,
+        payoutNumber: true,
         party: {
           select: {
             id: true,
@@ -139,15 +279,59 @@ export class AuthService {
       home,
       phone: party.phone,
       nationalId: party.nationalIdNumber,
-      payoutNumber: party.mpesaPayoutNumber,
+      payoutNumber: user.payoutNumber ?? party.mpesaPayoutNumber,
       mustChangePassword: user.mustChangePassword,
     };
   }
 
-  async logout(userId: string, tokenVersion: number) {
-    const result = await this.prisma.user.updateMany({
-      where: { id: userId, refreshTokenVersion: tokenVersion },
-      data: { refreshTokenVersion: { increment: 1 } },
+  async logout(userId: string, tokenVersion: number, accessJti?: string, refreshToken?: string) {
+    let refreshJti: string | undefined;
+    if (refreshToken) {
+      try {
+        const payload = await this.jwt.verifyAsync(refreshToken);
+        if (
+          payload.type === 'refresh' &&
+          payload.sub === userId &&
+          payload.tokenVersion === tokenVersion &&
+          typeof payload.jti === 'string'
+        ) {
+          refreshJti = payload.jti;
+        }
+      } catch {
+        refreshJti = undefined;
+      }
+    }
+
+    const now = new Date();
+    const refreshExpiry = new Date(now.getTime() + this.refreshTokenSeconds * 1000);
+    const result = await this.prisma.$transaction(async (transaction) => {
+      const updated = await transaction.user.updateMany({
+        where: { id: userId, refreshTokenVersion: tokenVersion },
+        data: { refreshTokenVersion: { increment: 1 } },
+      });
+      if (updated.count !== 1) return updated;
+
+      const sessions = await transaction.refreshSession.findMany({
+        where: { userId, revokedAt: null },
+        select: { jti: true, expiresAt: true },
+      });
+      await transaction.refreshSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+
+      const jtis = new Map<string, Date>();
+      if (accessJti) jtis.set(accessJti, refreshExpiry);
+      if (refreshJti) jtis.set(refreshJti, refreshExpiry);
+      for (const session of sessions) jtis.set(session.jti, session.expiresAt);
+      for (const [jti, expiresAt] of jtis) {
+        await transaction.blacklistedToken.upsert({
+          where: { jti },
+          create: { jti, expiresAt },
+          update: { expiresAt },
+        });
+      }
+      return updated;
     });
     if (result.count !== 1) throw new UnauthorizedException('Session is no longer valid');
     return { message: 'Logged out successfully' };
@@ -169,6 +353,10 @@ export class AuthService {
         mustChangePassword: false,
         refreshTokenVersion: { increment: 1 },
       },
+    });
+    await this.prisma.refreshSession.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
     });
     return { message: 'Password changed successfully. Please log in again.' };
   }
@@ -270,6 +458,10 @@ export class AuthService {
           mustChangePassword: false,
           refreshTokenVersion: { increment: 1 },
         },
+      });
+      await transaction.refreshSession.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: now },
       });
       await transaction.passwordResetToken.updateMany({
         where: { userId: user.id, usedAt: null },

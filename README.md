@@ -22,6 +22,9 @@ npm run prisma:studio
 Swagger UI: `http://localhost:3015/api`.
 Full API reference: [documentation/API.md](documentation/API.md).
 OpenAPI JSON: [documentation/openapi.json](documentation/openapi.json).
+Refresh/access token behavior: [documentation/REFRESH_TOKEN_IMPLEMENTATION.md](documentation/REFRESH_TOKEN_IMPLEMENTATION.md).
+Authentication error responses: [documentation/AUTH_ERROR_IMPLEMENTATION.md](documentation/AUTH_ERROR_IMPLEMENTATION.md).
+Frontend webhook integration: [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
 
 ## Required environment
 
@@ -37,7 +40,6 @@ MPESA_PASSKEY=
 MPESA_INITIATOR_NAME=
 MPESA_INITIATOR_PASSWORD=
 MPESA_CALLBACK_URL=https://api.example.com
-MPESA_CALLBACK_SIGNATURE=
 AGGREGATOR_PHONE=
 AGGREGATOR_MPESA_NUMBER=
 PAYASSURE_PHONE=
@@ -69,4 +71,14 @@ npm test
 npm run build
 npm run migrate:deploy
 ```
+
+## Automatic recovery
+
+The API container restarts automatically with Docker Compose's `restart: unless-stopped` policy when the container or Node process exits unexpectedly.
+
+The production startup supervisor in `scripts/start-api.sh` also:
+
+- retries Prisma migrations until the database issue is resolved;
+- restarts the Node server five seconds after an unexpected exit;
+- forwards shutdown signals to the running Node process.
 # farmAPI

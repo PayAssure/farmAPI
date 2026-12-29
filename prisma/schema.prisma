@@ -54,6 +54,10 @@ enum PaymentStatus {
   FAILED
   CANCELLED
   TIMEOUT
+  PROMPT_SENT
+  PAID
+  PAYOUT_PROCESSING
+  COMPLETED
 }
 
 enum PayoutStatus {
@@ -94,9 +98,11 @@ model User {
   isActive            Boolean              @default(true)
   mustChangePassword  Boolean              @default(false)
   refreshTokenVersion Int                  @default(0)
+  payoutNumber        String?
   partyId             String?              @unique
   party               Party?               @relation(fields: [partyId], references: [id], onDelete: SetNull)
   passwordResetTokens PasswordResetToken[]
+  refreshSessions     RefreshSession[]
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
 
@@ -115,6 +121,29 @@ model PasswordResetToken {
 
   @@index([userId])
   @@map("password_reset_tokens")
+}
+
+model RefreshSession {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jti       String    @unique
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+  @@map("refresh_sessions")
+}
+
+model BlacklistedToken {
+  jti       String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+  @@map("blacklisted_tokens")
 }
 
 model Party {
@@ -262,6 +291,7 @@ model Payment {
   status             PaymentStatus @default(INITIATING)
   failureReason      String?
   statusMessage      String?
+  failureStage       String?
   resultCode         Int?
   rawCallbackPayload Json?
   callbackReceivedAt DateTime?
@@ -272,6 +302,7 @@ model Payment {
   completedAt        DateTime?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
+  events             PaymentEvent[]
 
   @@index([jobId, status])
   @@map("payments")
@@ -424,4 +455,65 @@ model MpesaRequestLog {
   createdAt   DateTime @default(now())
 
   @@map("mpesa_request_logs")
+}
+
+model PaymentEvent {
+  id            String                   @id @default(cuid())
+  eventId       String                   @unique @default(cuid())
+  paymentId     String
+  payment       Payment                  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  eventType     String
+  sequence      Int
+  status        String
+  message       String
+  failureStage  String?
+  failureReason String?
+  receiptNumber String?
+  timestamp     DateTime                 @default(now())
+  deliveredAt   DateTime?
+  attempts      PaymentEventDelivery[]
+
+  @@unique([paymentId, sequence])
+  @@index([paymentId, sequence])
+  @@index([eventType])
+  @@map("payment_events")
+}
+
+model PaymentEventDelivery {
+  id            String       @id @default(cuid())
+  eventId       String
+  event         PaymentEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  attemptNumber Int
+  httpStatus    Int?
+  success       Boolean      @default(false)
+  errorMessage  String?
+  attemptedAt   DateTime     @default(now())
+
+  @@unique([eventId, attemptNumber])
+  @@index([eventId, attemptedAt])
+  @@map("payment_event_deliveries")
+}
+
+model JobPayoutLog {
+  id               String   @id @default(cuid())
+  jobId            String
+  paymentId        String?
+  payoutId         String?
+  eventType        String
+  status           String
+  collectedAmount  Int?
+  allocatedAmount  Int?
+  payoutAmount     Int?
+  partyRole        String?
+  partyId          String?
+  partyName        String?
+  payoutNumber     String?
+  details          Json
+  createdAt        DateTime @default(now())
+
+  @@index([jobId, createdAt])
+  @@index([paymentId, createdAt])
+  @@index([payoutId, createdAt])
+  @@index([eventType, createdAt])
+  @@map("job_payout_logs")
 }

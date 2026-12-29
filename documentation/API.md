@@ -31,7 +31,7 @@ Protected application endpoints use Bearer JWT authentication.
 Authorization: Bearer <accessToken>
 ```
 
-M-Pesa callback endpoints are public but must verify `x-payassure-signature` when `MPESA_CALLBACK_SIGNATURE` is configured.
+M-Pesa callback endpoints are public and do not verify backend callback signatures. Outbound Next.js payment webhooks are signed with `PAYMENT_WEBHOOK_SECRET`.
 
 ## Shared error format
 
@@ -1001,7 +1001,6 @@ Errors: `500` database failure.
 | `MPESA_INITIATOR_NAME` | B2C initiator |
 | `MPESA_INITIATOR_PASSWORD` | B2C security credential source |
 | `MPESA_CALLBACK_URL` | Public callback base URL |
-| `MPESA_CALLBACK_SIGNATURE` | Optional callback signature validation |
 | `AGGREGATOR_PHONE` | Seed fixed aggregator phone |
 | `AGGREGATOR_MPESA_NUMBER` | Seed fixed aggregator payout number |
 | `PAYASSURE_PHONE` | Seed PayAssure fixed phone |

@@ -23,7 +23,7 @@ Send the email and password to `POST /auth/login`:
 
 A successful response contains an `accessToken`. In Swagger UI, select **Authorize** and enter that token to call the protected Jobs, Parties and Admin endpoints.
 
-The enriched login response also includes the linked Party role/status, a 3600-second token lifetime and `mustChangePassword: false` for these demo accounts. The seed includes five completed jobs (three for driver 1, two for driver 2) plus one awaiting-payment job from the previous UTC month, so current-month dashboard totals remain based on the five completed jobs.
+The enriched login response includes the linked Party role/status, a 600-second access-token lifetime, a 1800-second refresh-token lifetime and `mustChangePassword: false` for these demo accounts. The seed includes five completed jobs (three for driver 1, two for driver 2) plus one awaiting-payment job from the previous UTC month, so current-month dashboard totals remain based on the five completed jobs.
 
 ## Seed behavior
 

@@ -28,6 +28,13 @@ interface AttemptUpdateData {
   usedAt?: Date;
 }
 
+interface RefreshSessionData {
+  userId: string;
+  jti: string;
+  tokenHash: string;
+  expiresAt: Date;
+}
+
 test('password change verifies the current password, hashes the new one and revokes sessions', async () => {
   let passwordHash = await bcrypt.hash('CurrentPass123!', 4);
   let updatedData: UserUpdateData | undefined;
@@ -38,6 +45,9 @@ test('password change verifies the current password, hashes the new one and revo
         updatedData = args.data;
         passwordHash = args.data.passwordHash;
       },
+    },
+    refreshSession: {
+      updateMany: async () => ({ count: 0 }),
     },
   } as unknown as PrismaService;
   const service = new AuthService(prisma, {} as never, {} as never);
@@ -55,7 +65,7 @@ test('password change verifies the current password, hashes the new one and revo
 
 test('logout increments the account token version and rejects a stale session version', async () => {
   let tokenVersion = 3;
-  const prisma = {
+  const transaction = {
     user: {
       updateMany: async (args: { where: { id: string; refreshTokenVersion: number }; data: { refreshTokenVersion: { increment: number } } }) => {
         if (args.where.refreshTokenVersion !== tokenVersion) return { count: 0 };
@@ -63,12 +73,142 @@ test('logout increments the account token version and rejects a stale session ve
         return { count: 1 };
       },
     },
+    refreshSession: {
+      findMany: async () => [],
+      updateMany: async () => ({ count: 0 }),
+    },
+    blacklistedToken: {
+      upsert: async () => ({}),
+    },
+  };
+  const prisma = {
+    $transaction: async (callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction),
   } as unknown as PrismaService;
   const service = new AuthService(prisma, {} as never, {} as never);
 
   assert.deepEqual(await service.logout('user-1', 3), { message: 'Logged out successfully' });
   assert.equal(tokenVersion, 4);
   await assert.rejects(() => service.logout('user-1', 3), { status: 401 });
+});
+
+test('login returns 10-minute access and 30-minute refresh tokens', async () => {
+  const passwordHash = await bcrypt.hash('StrongPass123!', 4);
+  let refreshSessionData: RefreshSessionData | undefined;
+  const prisma = {
+    user: {
+      findUnique: async () => ({
+        id: 'user-1',
+        username: 'driver',
+        email: 'driver@example.com',
+        passwordHash,
+        role: 'USER',
+        partyId: 'party-1',
+        isActive: true,
+        mustChangePassword: false,
+        refreshTokenVersion: 2,
+        party: {
+          role: 'DRIVER',
+          name: 'Driver',
+          status: 'ACTIVE',
+          approvalStatus: 'APPROVED',
+        },
+      }),
+    },
+    refreshSession: {
+      create: async (args: { data: RefreshSessionData }) => {
+        refreshSessionData = args.data;
+        return args.data;
+      },
+    },
+  } as unknown as PrismaService;
+  const jwt = {
+    signAsync: async (payload: { type: string }, options: { expiresIn: number }) => {
+      assert.equal(options.expiresIn, payload.type === 'access' ? 600 : 1800);
+      return `${payload.type}-token`;
+    },
+  };
+  const service = new AuthService(prisma, jwt as never, {} as never);
+
+  const result = await service.login('driver@example.com', 'StrongPass123!');
+
+  assert.equal(result.accessToken, 'access-token');
+  assert.equal(result.refreshToken, 'refresh-token');
+  assert.equal(result.expiresIn, 600);
+  assert.equal(result.refreshExpiresIn, 1800);
+  assert.ok(refreshSessionData);
+  assert.equal(refreshSessionData!.userId, 'user-1');
+  assert.equal(refreshSessionData!.tokenHash.length, 64);
+  assert.ok(refreshSessionData!.expiresAt.getTime() > Date.now());
+});
+
+test('all seeded users can log in with their credentials', async () => {
+  const users = [
+    { id: 'user_sacco_seed', email: 'sacco@payassure.farm', password: 'SaccoPass123!', partyId: 'party_sacco_seed', partyRole: 'SACCO', name: 'Demo Sacco', partyStatus: 'ACTIVE', approvalStatus: 'APPROVED' },
+    { id: 'user_owner_seed', email: 'owner@payassure.farm', password: 'OwnerPass123!', partyId: 'party_owner_seed_1', partyRole: 'TRACTOR_OWNER', name: 'Demo Tractor Owner 1', partyStatus: 'ACTIVE', approvalStatus: 'APPROVED' },
+    { id: 'user_owner_pending_seed', email: 'pending-owner@payassure.farm', password: 'PendingOwner123!', partyId: 'party_owner_seed_2', partyRole: 'TRACTOR_OWNER', name: 'Demo Tractor Owner 2', partyStatus: 'PENDING', approvalStatus: 'PENDING' },
+    { id: 'user_driver_seed_1', email: 'driver1@payassure.farm', password: 'DriverPass123!', partyId: 'party_driver_seed_1', partyRole: 'DRIVER', name: 'Demo Tractor Driver 1', partyStatus: 'ACTIVE', approvalStatus: 'APPROVED' },
+    { id: 'user_driver_seed_2', email: 'driver2@payassure.farm', password: 'DriverPass123!', partyId: 'party_driver_seed_2', partyRole: 'DRIVER', name: 'Demo Tractor Driver 2', partyStatus: 'ACTIVE', approvalStatus: 'APPROVED' },
+  ];
+
+  for (const seeded of users) {
+    const passwordHash = await bcrypt.hash(seeded.password, 4);
+    const prisma = {
+      user: {
+        findUnique: async (args: { where: { email: string } }) => {
+          assert.equal(args.where.email, seeded.email);
+          return {
+            id: seeded.id,
+            username: seeded.email.split('@')[0],
+            passwordHash,
+            role: 'USER',
+            partyId: seeded.partyId,
+            isActive: true,
+            mustChangePassword: false,
+            refreshTokenVersion: 0,
+            party: {
+              role: seeded.partyRole,
+              name: seeded.name,
+              status: seeded.partyStatus,
+              approvalStatus: seeded.approvalStatus,
+            },
+          };
+        },
+      },
+      refreshSession: { create: async () => ({ id: 'refresh-session' }) },
+    } as unknown as PrismaService;
+    const jwt = {
+      signAsync: async (_payload: unknown, options: { expiresIn: number }) =>
+        options.expiresIn === 600 ? 'access-token' : 'refresh-token',
+    };
+    const service = new AuthService(prisma, jwt as never, {} as never);
+
+    const result = await service.login(seeded.email, seeded.password);
+    assert.equal(result.accessToken, 'access-token');
+    assert.equal(result.refreshToken, 'refresh-token');
+    assert.equal(result.user.partyId, seeded.partyId);
+  }
+});
+
+test('login distinguishes invalid email and wrong password', async () => {
+  const passwordHash = await bcrypt.hash('CorrectPass123!', 4);
+  const prisma = {
+    user: {
+      findUnique: async (args: { where: { email: string } }) =>
+        args.where.email === 'known@example.com'
+          ? { id: 'user-1', passwordHash, isActive: true, role: 'USER', partyId: null, party: null, username: 'known', refreshTokenVersion: 0, mustChangePassword: false }
+          : null,
+    },
+  } as unknown as PrismaService;
+  const service = new AuthService(prisma, {} as never, {} as never);
+
+  await assert.rejects(
+    () => service.login('missing@example.com', 'anything'),
+    (error: any) => error.status === 401 && error.getResponse().errorCode === 'INVALID_EMAIL',
+  );
+  await assert.rejects(
+    () => service.login('known@example.com', 'wrong-password'),
+    (error: any) => error.status === 401 && error.getResponse().errorCode === 'WRONG_PASSWORD',
+  );
 });
 
 test('forgot password emails a hashed, expiring OTP and uses a generic response', async () => {
@@ -118,6 +258,9 @@ test('password reset consumes a valid OTP and invalidates existing sessions', as
     },
     user: {
       update: async (args: { data: ResetPasswordUpdateData }) => { userUpdate = args.data; },
+    },
+    refreshSession: {
+      updateMany: async () => ({ count: 0 }),
     },
   };
   const prisma = {

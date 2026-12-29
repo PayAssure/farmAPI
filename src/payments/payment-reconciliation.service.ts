@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { MpesaService } from './mpesa.service';
+import { PaymentEventDispatcherService } from './payment-event-dispatcher.service';
 
 @Injectable()
 export class PaymentReconciliationService implements OnModuleInit, OnModuleDestroy {
@@ -9,7 +10,11 @@ export class PaymentReconciliationService implements OnModuleInit, OnModuleDestr
   private timer?: NodeJS.Timeout;
   private processing = false;
 
-  constructor(private readonly prisma: PrismaService, private readonly mpesa: MpesaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly mpesa: MpesaService,
+    private readonly paymentEvents?: PaymentEventDispatcherService,
+  ) {}
 
   onModuleInit() {
     void this.reconcile();
@@ -70,10 +75,39 @@ export class PaymentReconciliationService implements OnModuleInit, OnModuleDestr
     }
   }
 
-  private markTerminal(id: string, status: PaymentStatus, failureReason: string, message: string, resultCode: number) {
-    return this.prisma.payment.update({
+  private async markTerminal(id: string, status: PaymentStatus, failureReason: string, message: string, resultCode: number) {
+    await this.prisma.payment.update({
       where: { id },
       data: { status, failureReason, statusMessage: message, resultCode, completedAt: new Date() },
     });
+    if (!this.paymentEvents) return;
+    if (status === PaymentStatus.CANCELLED) {
+      await this.paymentEvents.emit({
+        paymentId: id,
+        eventType: 'payment.cancelled',
+        status: 'CANCELLED',
+        message,
+        failureStage: 'payment',
+        failureReason,
+      });
+    } else if (status === PaymentStatus.TIMEOUT) {
+      await this.paymentEvents.emit({
+        paymentId: id,
+        eventType: 'payment.timeout',
+        status: 'TIMEOUT',
+        message,
+        failureStage: 'payment',
+        failureReason,
+      });
+    } else {
+      await this.paymentEvents.emit({
+        paymentId: id,
+        eventType: 'payment.failed',
+        status: 'FAILED',
+        message,
+        failureStage: 'payment',
+        failureReason,
+      });
+    }
   }
 }
