@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@
 import * as crypto from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { normalizeKenyanPhone } from '../common/phone';
 
 @ApiTags('Parties')
 @ApiBearerAuth()
@@ -15,7 +16,7 @@ export class PartiesController {
   @Post('owners')
   @ApiOperation({ summary: 'Register a tractor owner as pending' })
   registerOwner(@Body() body: { name: string; phone: string; mpesaPayoutNumber: string }) {
-    return this.prisma.party.create({ data: { role: 'TRACTOR_OWNER', name: body.name, phone: body.phone, mpesaPayoutNumber: body.mpesaPayoutNumber, status: 'PENDING', approvalStatus: 'PENDING' } });
+    return this.prisma.party.create({ data: { role: 'TRACTOR_OWNER', name: body.name, phone: normalizeKenyanPhone(body.phone), mpesaPayoutNumber: normalizeKenyanPhone(body.mpesaPayoutNumber, 'Payout number'), status: 'PENDING', approvalStatus: 'PENDING' } });
   }
 
   @Get(':id')
@@ -25,7 +26,8 @@ export class PartiesController {
   @Patch(':id')
   @ApiOperation({ summary: 'Update a party profile' })
   update(@Param('id') id: string, @Body() body: { name?: string; phone?: string }) {
-    return this.prisma.party.update({ where: { id }, data: body });
+    const data = { ...body, ...(body.phone !== undefined ? { phone: normalizeKenyanPhone(body.phone) } : {}) };
+    return this.prisma.party.update({ where: { id }, data });
   }
 
   @Post(':id/payout-change')
@@ -33,9 +35,10 @@ export class PartiesController {
   async requestPayoutChange(@Param('id') id: string, @Body() body: { mpesaPayoutNumber: string }) {
     const party = await this.prisma.party.findUnique({ where: { id } });
     if (!party) throw new BadRequestException('Party not found');
+    const payoutNumber = normalizeKenyanPhone(body.mpesaPayoutNumber, 'Payout number');
     const code = String(Math.floor(100000 + Math.random() * 900000));
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-    const request = await this.prisma.payoutDetailChangeRequest.create({ data: { partyId: id, oldDetails: { mpesaPayoutNumber: party.mpesaPayoutNumber }, newDetails: { mpesaPayoutNumber: body.mpesaPayoutNumber }, verificationCodeHash: crypto.createHash('sha256').update(code).digest('hex'), expiresAt } });
+    const request = await this.prisma.payoutDetailChangeRequest.create({ data: { partyId: id, oldDetails: { mpesaPayoutNumber: party.mpesaPayoutNumber }, newDetails: { mpesaPayoutNumber: payoutNumber }, verificationCodeHash: crypto.createHash('sha256').update(code).digest('hex'), expiresAt } });
     return { requestId: request.id, status: 'PENDING', expiresAt };
   }
 
@@ -73,7 +76,7 @@ export class PartiesController {
   @Post(':id/drivers')
   @ApiOperation({ summary: 'Register a driver for an owner' })
   registerDriver(@Param('id') id: string, @Body() body: { name: string; phone: string; mpesaPayoutNumber: string }) {
-    return this.prisma.party.create({ data: { role: 'DRIVER', name: body.name, phone: body.phone, mpesaPayoutNumber: body.mpesaPayoutNumber, saccoId: id, status: 'ACTIVE', approvalStatus: 'APPROVED' } });
+    return this.prisma.party.create({ data: { role: 'DRIVER', name: body.name, phone: normalizeKenyanPhone(body.phone), mpesaPayoutNumber: normalizeKenyanPhone(body.mpesaPayoutNumber, 'Payout number'), saccoId: id, status: 'ACTIVE', approvalStatus: 'APPROVED' } });
   }
 
   @Post('tractors/:tractorId/assignments')
@@ -91,6 +94,6 @@ export class PartiesController {
   @Post('farmers')
   @ApiOperation({ summary: 'Register a farmer and link a sacco' })
   registerFarmer(@Body() body: { name: string; phone: string; saccoId: string }) {
-    return this.prisma.farmer.create({ data: { name: body.name, phone: body.phone, saccoId: body.saccoId } });
+    return this.prisma.farmer.create({ data: { name: body.name, phone: normalizeKenyanPhone(body.phone), saccoId: body.saccoId } });
   }
 }

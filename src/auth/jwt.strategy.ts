@@ -30,12 +30,23 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { isActive: true, refreshTokenVersion: true },
+      select: {
+        isActive: true,
+        refreshTokenVersion: true,
+        partyId: true,
+        party: { select: { status: true, approvalStatus: true } },
+      },
     });
     if (!user) {
       throw new UnauthorizedException('Invalid or revoked access token');
     }
     if (!user.isActive) throw new ForbiddenException('Account is inactive');
+    if (
+      user.party &&
+      (user.party.status === 'SUSPENDED' || user.party.approvalStatus === 'REJECTED')
+    ) {
+      throw new ForbiddenException('Account is disabled');
+    }
     if (payload.tokenVersion !== user.refreshTokenVersion) {
       throw new UnauthorizedException('Invalid or revoked access token');
     }

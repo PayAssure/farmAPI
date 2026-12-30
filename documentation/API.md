@@ -681,7 +681,7 @@ Dashboard response:
 
 | Endpoint | Behavior |
 |---|---|
-| `GET /owners/{ownerId}/tractors` | Lists the owner's tractors. |
+| `GET /owners/{ownerId}/tractors` | Lists the owner's tractors. Accessible by the tractor owner or a SACCO linked to that owner. |
 | `GET /owners/{ownerId}/drivers` | Lists distinct drivers with active assignments for the owner. |
 | `GET /owners/{ownerId}/jobs?tractorId={optional}&driverId={optional}&date={YYYY-MM-DD}&status={optional}` | Lists jobs for the owner's tractors with optional filters. |
 | `GET /owners/{ownerId}/dashboard` | Counts active tractors, distinct active assigned drivers and current-UTC-month jobs; sums recorded tractor-owner splits for successful payments. |

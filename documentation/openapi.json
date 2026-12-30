@@ -1038,10 +1038,10 @@
             "description": "A valid bearer access token is required."
           },
           "403": {
-            "description": "Only the tractor owner linked to this resource can access it."
+            "description": "Only the tractor owner or a linked SACCO can access this resource."
           },
           "404": {
-            "description": "The owner does not exist or is not the authenticated owner."
+            "description": "The owner does not exist or is not linked to the authenticated party."
           }
         },
         "tags": [

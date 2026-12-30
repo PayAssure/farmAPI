@@ -20,6 +20,6 @@ import { JwtStrategy } from './jwt.strategy';
   ],
   controllers: [AuthController],
   providers: [AuthService, EmailService, PrismaService, JwtAuthGuard, JwtStrategy, PartyRolesGuard, AccountRolesGuard],
-  exports: [JwtAuthGuard, PartyRolesGuard, AccountRolesGuard],
+  exports: [JwtAuthGuard, PartyRolesGuard, AccountRolesGuard, EmailService],
 })
 export class AuthModule {}

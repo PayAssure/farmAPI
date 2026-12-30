@@ -83,8 +83,8 @@ async function main() {
   for (let i = 1; i <= 2; i++) {
     await prisma.party.upsert({
       where: { id: `party_driver_seed_${i}` },
-      update: { role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, nationalIdNumber: `SEED-DRIVER-${i}`, licenceNumber: `SEED-DL-${i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed' },
-      create: { id: `party_driver_seed_${i}`, role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, nationalIdNumber: `SEED-DRIVER-${i}`, licenceNumber: `SEED-DL-${i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed' },
+      update: { role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, nationalIdNumber: `SEED-DRIVER-${i}`, licenceNumber: `SEED-DL-${i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed', ownerPartyId: `party_owner_seed_${i}` },
+      create: { id: `party_driver_seed_${i}`, role: 'DRIVER', name: `Demo Tractor Driver ${i}`, phone: `2547000000${30 + i}`, mpesaPayoutNumber: `2547000000${30 + i}`, nationalIdNumber: `SEED-DRIVER-${i}`, licenceNumber: `SEED-DL-${i}`, status: 'ACTIVE', approvalStatus: 'APPROVED', saccoId: 'party_sacco_seed', ownerPartyId: `party_owner_seed_${i}` },
     });
   }
 

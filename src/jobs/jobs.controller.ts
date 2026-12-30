@@ -10,6 +10,7 @@ import { PartyRolesGuard } from '../auth/party-roles.guard';
 import { RequirePartyRoles } from '../auth/party-roles.decorator';
 import { Prisma } from '@prisma/client';
 import { PaymentEventDispatcherService } from '../payments/payment-event-dispatcher.service';
+import { normalizeKenyanPhone } from '../common/phone';
 
 interface AuthenticatedRequest extends Request {
   user: AuthenticatedParty;
@@ -42,11 +43,17 @@ export class JobsController {
     const driverId = body.driverId === request.user.sub ? request.user.partyId : body.driverId;
     if (!driverId || request.user.partyId !== driverId) throw new NotFoundException('Driver not found');
     if (!Number.isInteger(body.acres) || body.acres < 1) throw new BadRequestException('Acres must be a positive integer');
-    const phone = body.farmerPhone.startsWith('254') ? body.farmerPhone : body.farmerPhone.replace(/^0/, '254');
-    if (!/^254\d{9}$/.test(phone)) throw new BadRequestException('Farmer phone must be a Kenyan number in 254XXXXXXXXX or 07XXXXXXXX format');
+    const phone = normalizeKenyanPhone(body.farmerPhone, 'Farmer phone');
     const tractor = await this.prisma.tractor.findUnique({ where: { id: body.tractorId }, include: { ownerParty: true } });
     if (!tractor || tractor.status !== 'ACTIVE' || tractor.ownerParty.status !== 'ACTIVE' || tractor.ownerParty.approvalStatus !== 'APPROVED') {
       throw new BadRequestException('Tractor or owner is not approved');
+    }
+    const driver = await this.prisma.party.findFirst({
+      where: { id: driverId, role: 'DRIVER' },
+      select: { status: true, approvalStatus: true },
+    });
+    if (!driver || driver.status !== 'ACTIVE' || driver.approvalStatus !== 'APPROVED') {
+      throw new BadRequestException('Driver is disabled');
     }
     const assignment = await this.prisma.driverAssignment.findFirst({ where: { driverId, tractorId: body.tractorId, activeTo: null } });
     if (!assignment) throw new BadRequestException('Driver is not assigned to tractor');

@@ -159,6 +159,9 @@ model Party {
   saccoId           String?
   sacco             Party?                      @relation("SaccoParty", fields: [saccoId], references: [id], onDelete: SetNull)
   members           Party[]                     @relation("SaccoParty")
+  ownerPartyId      String?
+  ownerParty        Party?                      @relation("OwnerPartyDrivers", fields: [ownerPartyId], references: [id], onDelete: SetNull)
+  ownedDrivers      Party[]                     @relation("OwnerPartyDrivers")
   user              User?
   tractors          Tractor[]
   ownedAssignments  DriverAssignment[]          @relation("OwnerAssignments")
@@ -171,6 +174,7 @@ model Party {
 
   @@index([role, status])
   @@index([saccoId])
+  @@index([ownerPartyId])
   @@map("parties")
 }
 

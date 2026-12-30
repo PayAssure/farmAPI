@@ -5,6 +5,7 @@ import * as bcrypt from 'bcrypt';
 import { createHash, randomInt, randomUUID } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 import { EmailService } from './email.service';
+import { normalizeKenyanPhone } from '../common/phone';
 
 @Injectable()
 export class AuthService {
@@ -17,7 +18,8 @@ export class AuthService {
   async register(username: string, email: string, password: string, payoutNumber?: string) {
     const passwordHash = await bcrypt.hash(password, 10);
     const normalizedEmail = email.trim().toLowerCase();
-    const user = await this.prisma.user.create({ data: { username, email: normalizedEmail, passwordHash, payoutNumber } });
+    const normalizedPayout = payoutNumber ? normalizeKenyanPhone(payoutNumber, 'Payout number') : undefined;
+    const user = await this.prisma.user.create({ data: { username, email: normalizedEmail, passwordHash, payoutNumber: normalizedPayout } });
     return { id: user.id, username: user.username, email: user.email, role: user.role, payoutNumber: user.payoutNumber };
   }
 
@@ -30,7 +32,25 @@ export class AuthService {
         message: 'Email address is invalid or not registered.',
       });
     }
-    if (!(await bcrypt.compare(password, user.passwordHash))) {
+    if (user.mustChangePassword) {
+      const resetToken = await this.prisma.passwordResetToken.findFirst({
+        where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() } },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (
+        !resetToken ||
+        !(await bcrypt.compare(password, resetToken.tokenHash))
+      ) {
+        throw new UnauthorizedException({
+          errorCode: 'WRONG_FIRST_LOGIN_TOKEN',
+          message: 'The first-login token is invalid or expired.',
+        });
+      }
+      await this.prisma.passwordResetToken.update({
+        where: { id: resetToken.id },
+        data: { usedAt: new Date() },
+      });
+    } else if (!(await bcrypt.compare(password, user.passwordHash))) {
       throw new UnauthorizedException({
         errorCode: 'WRONG_PASSWORD',
         message: 'Password is incorrect.',
@@ -44,6 +64,12 @@ export class AuthService {
     }
 
     const party = user.party;
+    if (party && (party.status === 'SUSPENDED' || party.approvalStatus === 'REJECTED')) {
+      throw new ForbiddenException({
+        errorCode: 'ACCOUNT_DISABLED',
+        message: 'Account is disabled.',
+      });
+    }
     const status = !party
       ? 'ACTIVE'
       : party.approvalStatus === 'REJECTED'
@@ -162,7 +188,16 @@ export class AuthService {
     const tokenHash = this.hashToken(refreshToken);
     const session = await this.prisma.refreshSession.findUnique({
       where: { tokenHash },
-      include: { user: { select: { id: true, isActive: true, refreshTokenVersion: true } } },
+      include: {
+        user: {
+          select: {
+            id: true,
+            isActive: true,
+            refreshTokenVersion: true,
+            party: { select: { status: true, approvalStatus: true } },
+          },
+        },
+      },
     });
     if (
       !session ||
@@ -174,6 +209,12 @@ export class AuthService {
       session.user.refreshTokenVersion !== payload.tokenVersion
     ) {
       throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+    if (
+      session.user.party &&
+      (session.user.party.status === 'SUSPENDED' || session.user.party.approvalStatus === 'REJECTED')
+    ) {
+      throw new ForbiddenException('Account is disabled');
     }
     const blacklisted = await this.prisma.blacklistedToken.findUnique({
       where: { jti: payload.jti },

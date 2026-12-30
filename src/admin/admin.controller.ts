@@ -4,6 +4,7 @@ import { PrismaService } from '../common/prisma.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AccountRolesGuard, RequireAccountRoles } from '../auth/account-roles.guard';
 import { UserRole } from '@prisma/client';
+import { normalizeKenyanPhone } from '../common/phone';
 
 @ApiTags('Admin')
 @ApiBearerAuth()
@@ -36,7 +37,14 @@ export class AdminController {
   @ApiOperation({ summary: 'Update aggregator or PayAssure fixed-party settings' })
   updateFixedParty(@Param('id') id: string, @Body() body: { name: string; phone: string; mpesaPayoutNumber: string }) {
     if (!['aggregator', 'platform'].includes(id)) throw new BadRequestException('Unknown fixed party');
-    return this.prisma.fixedPartySetting.update({ where: { id }, data: body });
+    return this.prisma.fixedPartySetting.update({
+      where: { id },
+      data: {
+        name: body.name,
+        phone: normalizeKenyanPhone(body.phone),
+        mpesaPayoutNumber: normalizeKenyanPhone(body.mpesaPayoutNumber, 'Payout number'),
+      },
+    });
   }
 
   @Get('jobs')

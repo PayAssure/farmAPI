@@ -38,10 +38,11 @@ export class OwnerDriverResponseDto {
   @ApiProperty() ownerId!: string;
   @ApiProperty() name!: string;
   @ApiProperty() phone!: string;
+  @ApiProperty({ type: 'string', nullable: true }) email!: string | null;
   @ApiProperty({ type: 'string', nullable: true }) nationalId!: string | null;
   @ApiProperty({ type: 'string', nullable: true }) licenceNumber!: string | null;
   @ApiProperty() payoutNumber!: string;
-  @ApiProperty() tractorId!: string;
+  @ApiProperty({ type: 'string', nullable: true }) tractorId!: string | null;
   @ApiProperty() active!: boolean;
   @ApiProperty() mustChangePassword!: boolean;
 }
