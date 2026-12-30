@@ -1,13 +1,13 @@
-import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { JobStatus, PartyRole } from '@prisma/client';
-import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiConflictResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { AuthenticatedParty } from '../auth/auth-context';
 import { PartyRolesGuard } from '../auth/party-roles.guard';
 import { RequirePartyRoles } from '../auth/party-roles.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { FarmReadService } from './farm-read.service';
-import { FarmerResponseDto, FarmJobResponseDto, SaccoDashboardResponseDto, SaccoOwnerResponseDto } from './farm-response.dto';
+import { FarmerResponseDto, FarmJobResponseDto, SaccoDashboardResponseDto, SaccoOwnerActionResponseDto, SaccoOwnerResponseDto } from './farm-response.dto';
 
 interface AuthenticatedRequest extends Request {
   user: AuthenticatedParty;
@@ -28,12 +28,59 @@ export class SaccosController {
   @ApiOperation({ summary: 'List active farmers linked to this SACCO' })
   @ApiOkResponse({ type: [FarmerResponseDto] })
   @ApiQuery({ name: 'search', required: false, example: 'Mary' })
+  @ApiQuery({ name: 'includeInactive', required: false, type: Boolean, description: 'Set true to include disabled farmers.' })
   farmers(
     @Param('saccoId') saccoId: string,
     @Query('search') search: string | undefined,
+    @Query('includeInactive') includeInactive: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
-    return this.farmRead.saccoFarmers(saccoId, request.user, search);
+    return this.farmRead.saccoFarmers(saccoId, request.user, search, includeInactive === 'true');
+  }
+
+  @Post(':saccoId/farmers')
+  @ApiOperation({ summary: 'Register a farmer linked to this SACCO' })
+  @ApiConflictResponse({ description: 'The mobile number or national ID is already in use.' })
+  createFarmer(
+    @Param('saccoId') saccoId: string,
+    @Body() body: { name: string; phone: string; location?: string | null; nationalId?: string | null },
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.farmRead.createSaccoFarmer(saccoId, request.user, body);
+  }
+
+  @Patch(':saccoId/farmers/:farmerId')
+  @ApiOperation({ summary: 'Update a farmer linked to this SACCO' })
+  @ApiConflictResponse({ description: 'The mobile number or national ID is already in use.' })
+  updateFarmer(
+    @Param('saccoId') saccoId: string,
+    @Param('farmerId') farmerId: string,
+    @Body() body: { name?: string; phone?: string; location?: string | null; nationalId?: string | null },
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.farmRead.updateSaccoFarmer(saccoId, farmerId, request.user, body);
+  }
+
+  @Patch(':saccoId/farmers/:farmerId/status')
+  @ApiOperation({ summary: 'Enable or disable a farmer linked to this SACCO' })
+  setFarmerActive(
+    @Param('saccoId') saccoId: string,
+    @Param('farmerId') farmerId: string,
+    @Body() body: { active: boolean },
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.farmRead.setSaccoFarmerActive(saccoId, farmerId, request.user, body.active);
+  }
+
+  @Delete(':saccoId/farmers/:farmerId')
+  @ApiOperation({ summary: 'Delete a farmer with no job history' })
+  @ApiConflictResponse({ description: 'A farmer with job history cannot be deleted; disable the farmer instead.' })
+  deleteFarmer(
+    @Param('saccoId') saccoId: string,
+    @Param('farmerId') farmerId: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.farmRead.deleteSaccoFarmer(saccoId, farmerId, request.user);
   }
 
   @Get(':saccoId/owners')
@@ -41,6 +88,41 @@ export class SaccosController {
   @ApiOkResponse({ type: [SaccoOwnerResponseDto] })
   owners(@Param('saccoId') saccoId: string, @Req() request: AuthenticatedRequest) {
     return this.farmRead.saccoOwners(saccoId, request.user);
+  }
+
+  @Patch(':saccoId/owners/:ownerId/approval')
+  @ApiOperation({ summary: 'Approve or reject an owner linked to this SACCO' })
+  @ApiOkResponse({ type: SaccoOwnerActionResponseDto })
+  setOwnerApproval(
+    @Param('saccoId') saccoId: string,
+    @Param('ownerId') ownerId: string,
+    @Body() body: { decision: 'APPROVED' | 'REJECTED' },
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.farmRead.setSaccoOwnerApproval(saccoId, ownerId, request.user, body.decision);
+  }
+
+  @Patch(':saccoId/owners/:ownerId/status')
+  @ApiOperation({ summary: 'Enable or disable an owner linked to this SACCO' })
+  @ApiOkResponse({ type: SaccoOwnerActionResponseDto })
+  setOwnerStatus(
+    @Param('saccoId') saccoId: string,
+    @Param('ownerId') ownerId: string,
+    @Body() body: { status: 'ACTIVE' | 'SUSPENDED' },
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.farmRead.setSaccoOwnerStatus(saccoId, ownerId, request.user, body.status);
+  }
+
+  @Delete(':saccoId/owners/:ownerId')
+  @ApiOperation({ summary: 'Delete an owner with no associated resources or history' })
+  @ApiConflictResponse({ description: 'Owner has associated resources or history; disable the owner instead.' })
+  deleteOwner(
+    @Param('saccoId') saccoId: string,
+    @Param('ownerId') ownerId: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.farmRead.deleteSaccoOwner(saccoId, ownerId, request.user);
   }
 
   @Get(':saccoId/jobs')

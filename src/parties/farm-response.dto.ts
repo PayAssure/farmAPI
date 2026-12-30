@@ -19,6 +19,23 @@ export class SaccoOwnerResponseDto {
   @ApiProperty() payoutNumber!: string;
   @ApiProperty({ type: 'string', nullable: true }) saccoId!: string | null;
   @ApiProperty({ enum: ['APPROVED', 'PENDING', 'REJECTED'] }) status!: string;
+  @ApiProperty({ enum: ['ACTIVE', 'PENDING', 'SUSPENDED'] }) accountStatus!: string;
+}
+
+export class SaccoOwnerActionResponseDto {
+  @ApiProperty() id!: string;
+  @ApiProperty({ enum: ['TRACTOR_OWNER'] }) role!: string;
+  @ApiProperty() name!: string;
+  @ApiProperty() phone!: string;
+  @ApiProperty() mpesaPayoutNumber!: string;
+  @ApiProperty({ type: 'string', nullable: true }) nationalIdNumber!: string | null;
+  @ApiProperty({ type: 'string', nullable: true }) licenceNumber!: string | null;
+  @ApiProperty({ enum: ['PENDING', 'ACTIVE', 'SUSPENDED'] }) status!: string;
+  @ApiProperty({ enum: ['PENDING', 'APPROVED', 'REJECTED'] }) approvalStatus!: string;
+  @ApiProperty({ type: 'string', nullable: true }) saccoId!: string | null;
+  @ApiProperty({ type: 'string', nullable: true }) ownerPartyId!: string | null;
+  @ApiProperty({ type: 'string', format: 'date-time' }) createdAt!: string;
+  @ApiProperty({ type: 'string', format: 'date-time' }) updatedAt!: string;
 }
 
 export class TractorResponseDto {

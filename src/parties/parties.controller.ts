@@ -1,9 +1,12 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import * as crypto from 'crypto';
+import type { Request } from 'express';
+import { AuthenticatedParty } from '../auth/auth-context';
 import { PrismaService } from '../common/prisma.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { normalizeKenyanPhone } from '../common/phone';
+import { FarmReadService } from './farm-read.service';
 
 @ApiTags('Parties')
 @ApiBearerAuth()
@@ -11,7 +14,7 @@ import { normalizeKenyanPhone } from '../common/phone';
 @UseGuards(JwtAuthGuard)
 @Controller('parties')
 export class PartiesController {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private readonly farmRead: FarmReadService) {}
 
   @Post('owners')
   @ApiOperation({ summary: 'Register a tractor owner as pending' })
@@ -62,9 +65,12 @@ export class PartiesController {
 
   @Post(':id/approval')
   @ApiOperation({ summary: 'Approve or reject a tractor owner' })
-  approveOwner(@Param('id') id: string, @Body() body: { decision: 'APPROVED' | 'REJECTED' }) {
-    if (!['APPROVED', 'REJECTED'].includes(body.decision)) throw new BadRequestException('Invalid decision');
-    return this.prisma.party.update({ where: { id }, data: { approvalStatus: body.decision, status: body.decision === 'APPROVED' ? 'ACTIVE' : 'SUSPENDED' } });
+  approveOwner(
+    @Param('id') id: string,
+    @Body() body: { decision: 'APPROVED' | 'REJECTED' },
+    @Req() request: Request & { user: AuthenticatedParty },
+  ) {
+    return this.farmRead.setSaccoOwnerApproval(request.user.partyId ?? '', id, request.user, body.decision);
   }
 
   @Post(':id/tractors')
@@ -93,7 +99,10 @@ export class PartiesController {
 
   @Post('farmers')
   @ApiOperation({ summary: 'Register a farmer and link a sacco' })
-  registerFarmer(@Body() body: { name: string; phone: string; saccoId: string }) {
-    return this.prisma.farmer.create({ data: { name: body.name, phone: normalizeKenyanPhone(body.phone), saccoId: body.saccoId } });
+  registerFarmer(
+    @Body() body: { name: string; phone: string; saccoId: string },
+    @Req() request: Request & { user: AuthenticatedParty },
+  ) {
+    return this.farmRead.createSaccoFarmer(body.saccoId, request.user, body);
   }
 }

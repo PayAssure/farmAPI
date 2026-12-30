@@ -59,6 +59,7 @@ export class JobsController {
     if (!assignment) throw new BadRequestException('Driver is not assigned to tractor');
     const farmer = await this.prisma.farmer.findUnique({ where: { phone } });
     if (!farmer) throw new BadRequestException('Farmer is not registered');
+    if (!farmer.active) throw new BadRequestException('Farmer is disabled');
 
     const rateCard = await this.prisma.rateCard.findFirst({ where: { serviceType: 'plowing', effectiveTo: null }, orderBy: { effectiveFrom: 'desc' } });
     if (!rateCard) throw new BadRequestException('Plowing rate card is not configured');

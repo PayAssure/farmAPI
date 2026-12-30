@@ -479,7 +479,8 @@ Errors: `400` invalid or expired code/request, `404` request not found, `500` da
 
 `POST /parties/{id}/approval`
 
-A sacco uses this endpoint for pending owners.
+A SACCO can use this compatibility endpoint only for an owner linked to the authenticated
+SACCO. Prefer `PATCH /saccos/{saccoId}/owners/{ownerId}/approval`.
 
 Request:
 
@@ -644,8 +645,15 @@ These endpoints require a bearer token whose linked Party role and ID match the 
 
 | Endpoint | Behavior |
 |---|---|
-| `GET /saccos/{saccoId}/farmers?search={optional}` | Lists active farmers linked to the authenticated SACCO. Search matches name or phone. |
-| `GET /saccos/{saccoId}/owners` | Lists owners linked to the SACCO, including approval status. |
+| `GET /saccos/{saccoId}/farmers?search={optional}&includeInactive=true` | Lists active farmers linked to the authenticated SACCO by default. Search matches name or phone; `includeInactive=true` includes disabled farmers. |
+| `POST /saccos/{saccoId}/farmers` | Registers a farmer linked to the authenticated SACCO. |
+| `PATCH /saccos/{saccoId}/farmers/{farmerId}` | Updates a farmer's name, phone, location or national ID. |
+| `PATCH /saccos/{saccoId}/farmers/{farmerId}/status` | Enables or disables a farmer. |
+| `DELETE /saccos/{saccoId}/farmers/{farmerId}` | Permanently deletes a farmer only if the farmer has no job history. |
+| `GET /saccos/{saccoId}/owners` | Lists owners linked to the SACCO, including approval and account status. |
+| `PATCH /saccos/{saccoId}/owners/{ownerId}/approval` | Approves or rejects a linked owner; approving a rejected owner accepts and reactivates them. |
+| `PATCH /saccos/{saccoId}/owners/{ownerId}/status` | Disables an owner or re-enables an already-approved owner. |
+| `DELETE /saccos/{saccoId}/owners/{ownerId}` | Deletes an owner only when no linked resources or history exist. |
 | `GET /saccos/{saccoId}/jobs?date={YYYY-MM-DD}&status={optional}` | Lists the SACCO's jobs, with optional UTC day and job-status filters. |
 | `GET /saccos/{saccoId}/dashboard` | Counts active farmers, approved/pending owners and jobs created in the current UTC month; sums recorded SACCO splits for successful payments. |
 
@@ -662,6 +670,9 @@ Farmer response:
   "active": true
 }
 ```
+
+Farmer registration, update, disable and deletion details: [SACCO farmer management](SACCO_FARMER_MANAGEMENT.md).
+Owner approval, disable and deletion details: [SACCO owner management](SACCO_OWNER_MANAGEMENT.md).
 
 Owner response uses `id`, `name`, `phone`, `nationalId`, `payoutNumber`, `saccoId` and `status` (`APPROVED`, `PENDING` or `REJECTED`).
 

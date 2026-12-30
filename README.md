@@ -13,6 +13,27 @@ npm run prisma:seed
 npm run dev
 ```
 
+## Run with Docker Compose
+
+Docker Compose starts the API and PostgreSQL, waits for PostgreSQL to become healthy,
+and runs Prisma migrations before starting the API.
+
+```sh
+cp .env.example .env
+# Set unique POSTGRES_PASSWORD, JWT_SECRET and PAYMENT_WEBHOOK_SECRET values in .env.
+docker compose up --build -d
+docker compose ps
+docker compose logs -f api
+```
+
+The API is available at `http://localhost:3015/api` by default. Change `HOST_PORT` in
+`.env` to select a different host port. The database is available only to containers on
+the Compose network; its data persists in the `postgres_data` named volume.
+
+See [Docker deployment and operations](documentation/DOCKER.md) for seeding, upgrades,
+configuration and data-preservation details. Do not use the example passwords or
+placeholder secrets in production.
+
 Open the database in Prisma Studio:
 
 ```sh

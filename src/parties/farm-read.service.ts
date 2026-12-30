@@ -31,12 +31,17 @@ type FarmJob = Prisma.JobGetPayload<{ include: typeof jobInclude }>;
 export class FarmReadService {
   constructor(private readonly prisma: PrismaService, private readonly email: EmailService) {}
 
-  async saccoFarmers(saccoId: string, user: AuthenticatedParty, search?: string) {
+  async saccoFarmers(
+    saccoId: string,
+    user: AuthenticatedParty,
+    search?: string,
+    includeInactive = false,
+  ) {
     await this.requireActorParty(saccoId, 'SACCO', user);
     const farmers = await this.prisma.farmer.findMany({
       where: {
         saccoId,
-        active: true,
+        ...(includeInactive ? {} : { active: true }),
         ...(search
           ? {
               OR: [
@@ -51,21 +56,171 @@ export class FarmReadService {
     return farmers.map((farmer) => this.toFarmerResponse(farmer));
   }
 
+  async createSaccoFarmer(
+    saccoId: string,
+    user: AuthenticatedParty,
+    body: { name: string; phone: string; location?: string | null; nationalId?: string | null },
+  ) {
+    await this.requireActorParty(saccoId, 'SACCO', user);
+    if (typeof body.name !== 'string') throw new BadRequestException('Farmer name is required');
+    const name = body.name.trim();
+    if (!name) throw new BadRequestException('Farmer name is required');
+    const phone = normalizeKenyanPhone(body.phone, 'Mobile number');
+    await this.ensureFarmerPhoneAvailable(phone);
+    await this.ensureFarmerNationalIdAvailable(body.nationalId);
+
+    try {
+      const farmer = await this.prisma.farmer.create({
+        data: {
+          name,
+          phone,
+          saccoId,
+          location: body.location,
+          nationalIdNumber: body.nationalId,
+        },
+      });
+      return this.toFarmerResponse(farmer);
+    } catch (error) {
+      this.throwFarmerUniqueConflict(error);
+    }
+  }
+
+  async updateSaccoFarmer(
+    saccoId: string,
+    farmerId: string,
+    user: AuthenticatedParty,
+    body: { name?: string; phone?: string; location?: string | null; nationalId?: string | null },
+  ) {
+    await this.requireActorParty(saccoId, 'SACCO', user);
+    await this.requireSaccoFarmer(saccoId, farmerId);
+    const data: Prisma.FarmerUpdateInput = {};
+
+    if (body.name !== undefined) {
+      if (typeof body.name !== 'string') throw new BadRequestException('Farmer name is required');
+      const name = body.name.trim();
+      if (!name) throw new BadRequestException('Farmer name is required');
+      data.name = name;
+    }
+    if (body.phone !== undefined) {
+      const phone = normalizeKenyanPhone(body.phone, 'Mobile number');
+      await this.ensureFarmerPhoneAvailable(phone, farmerId);
+      data.phone = phone;
+    }
+    if (body.location !== undefined) data.location = body.location;
+    if (body.nationalId !== undefined) {
+      await this.ensureFarmerNationalIdAvailable(body.nationalId, farmerId);
+      data.nationalIdNumber = body.nationalId;
+    }
+
+    if (Object.keys(data).length === 0) throw new BadRequestException('No farmer fields provided');
+    try {
+      const farmer = await this.prisma.farmer.update({ where: { id: farmerId }, data });
+      return this.toFarmerResponse(farmer);
+    } catch (error) {
+      this.throwFarmerUniqueConflict(error);
+    }
+  }
+
+  async setSaccoFarmerActive(
+    saccoId: string,
+    farmerId: string,
+    user: AuthenticatedParty,
+    active: boolean,
+  ) {
+    await this.requireActorParty(saccoId, 'SACCO', user);
+    await this.requireSaccoFarmer(saccoId, farmerId);
+    if (typeof active !== 'boolean') throw new BadRequestException('Active must be true or false');
+    const farmer = await this.prisma.farmer.update({ where: { id: farmerId }, data: { active } });
+    return this.toFarmerResponse(farmer);
+  }
+
+  async deleteSaccoFarmer(saccoId: string, farmerId: string, user: AuthenticatedParty) {
+    await this.requireActorParty(saccoId, 'SACCO', user);
+    await this.requireSaccoFarmer(saccoId, farmerId);
+    const jobCount = await this.prisma.job.count({ where: { farmerId } });
+    if (jobCount > 0) {
+      throw new ConflictException('A farmer with job history cannot be deleted; disable the farmer instead');
+    }
+    try {
+      await this.prisma.farmer.delete({ where: { id: farmerId } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new ConflictException('A farmer with job history cannot be deleted; disable the farmer instead');
+      }
+      throw error;
+    }
+    return { deleted: true, id: farmerId };
+  }
+
   async saccoOwners(saccoId: string, user: AuthenticatedParty) {
     await this.requireActorParty(saccoId, 'SACCO', user);
     const owners = await this.prisma.party.findMany({
       where: { saccoId, role: 'TRACTOR_OWNER' },
       orderBy: { name: 'asc' },
     });
-    return owners.map((owner) => ({
-      id: owner.id,
-      name: owner.name,
-      phone: owner.phone,
-      nationalId: owner.nationalIdNumber,
-      payoutNumber: owner.mpesaPayoutNumber,
-      saccoId: owner.saccoId,
-      status: owner.approvalStatus,
-    }));
+    return owners.map((owner) => this.toSaccoOwnerResponse(owner));
+  }
+
+  async setSaccoOwnerApproval(
+    saccoId: string,
+    ownerId: string,
+    user: AuthenticatedParty,
+    decision: 'APPROVED' | 'REJECTED',
+  ) {
+    await this.requireSaccoOwner(saccoId, ownerId, user);
+    if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+      throw new BadRequestException('Decision must be APPROVED or REJECTED');
+    }
+    const updated = await this.prisma.party.update({
+      where: { id: ownerId },
+      data: {
+        approvalStatus: decision,
+        status: decision === 'APPROVED' ? 'ACTIVE' : 'SUSPENDED',
+      },
+    });
+    return updated;
+  }
+
+  async setSaccoOwnerStatus(
+    saccoId: string,
+    ownerId: string,
+    user: AuthenticatedParty,
+    status: 'ACTIVE' | 'SUSPENDED',
+  ) {
+    const owner = await this.requireSaccoOwner(saccoId, ownerId, user);
+    if (status !== 'ACTIVE' && status !== 'SUSPENDED') {
+      throw new BadRequestException('Status must be ACTIVE or SUSPENDED');
+    }
+    if (status === 'ACTIVE' && owner.approvalStatus !== 'APPROVED') {
+      throw new BadRequestException('Only an approved owner can be enabled');
+    }
+    const updated = await this.prisma.party.update({ where: { id: ownerId }, data: { status } });
+    return updated;
+  }
+
+  async deleteSaccoOwner(saccoId: string, ownerId: string, user: AuthenticatedParty) {
+    await this.requireSaccoOwner(saccoId, ownerId, user);
+    const [tractors, drivers, linkedParties, assignments, linkedUsers, splits, payoutChanges] = await Promise.all([
+      this.prisma.tractor.count({ where: { ownerPartyId: ownerId } }),
+      this.prisma.party.count({ where: { ownerPartyId: ownerId, role: 'DRIVER' } }),
+      this.prisma.party.count({ where: { saccoId: ownerId } }),
+      this.prisma.driverAssignment.count({ where: { ownerId } }),
+      this.prisma.user.count({ where: { partyId: ownerId } }),
+      this.prisma.split.count({ where: { partyId: ownerId } }),
+      this.prisma.payoutDetailChangeRequest.count({ where: { partyId: ownerId } }),
+    ]);
+    if (tractors + drivers + linkedParties + assignments + linkedUsers + splits + payoutChanges > 0) {
+      throw new ConflictException('Owner has associated resources or history and cannot be deleted; disable the owner instead');
+    }
+    try {
+      await this.prisma.party.delete({ where: { id: ownerId } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new ConflictException('Owner has associated resources or history and cannot be deleted; disable the owner instead');
+      }
+      throw error;
+    }
+    return { deleted: true, id: ownerId };
   }
 
   async saccoJobs(saccoId: string, user: AuthenticatedParty, filters: JobFilters) {
@@ -643,6 +798,72 @@ export class FarmReadService {
     const party = await this.prisma.party.findFirst({ where: { id, role } });
     if (!party) throw new NotFoundException('Party not found');
     return party;
+  }
+
+  private async requireSaccoFarmer(saccoId: string, farmerId: string) {
+    const farmer = await this.prisma.farmer.findFirst({ where: { id: farmerId, saccoId } });
+    if (!farmer) throw new NotFoundException('Farmer not found');
+    return farmer;
+  }
+
+  private async requireSaccoOwner(saccoId: string, ownerId: string, user: AuthenticatedParty) {
+    await this.requireActorParty(saccoId, 'SACCO', user);
+    const owner = await this.prisma.party.findFirst({
+      where: { id: ownerId, role: 'TRACTOR_OWNER', saccoId },
+    });
+    if (!owner) throw new NotFoundException('Owner not found or not linked to this SACCO');
+    return owner;
+  }
+
+  private toSaccoOwnerResponse(owner: {
+    id: string;
+    name: string;
+    phone: string;
+    nationalIdNumber: string | null;
+    mpesaPayoutNumber: string;
+    saccoId: string | null;
+    status: 'PENDING' | 'ACTIVE' | 'SUSPENDED';
+    approvalStatus: 'PENDING' | 'APPROVED' | 'REJECTED';
+  }) {
+    return {
+      id: owner.id,
+      name: owner.name,
+      phone: owner.phone,
+      nationalId: owner.nationalIdNumber,
+      payoutNumber: owner.mpesaPayoutNumber,
+      saccoId: owner.saccoId,
+      status: owner.approvalStatus,
+      accountStatus: owner.status,
+    };
+  }
+
+  private async ensureFarmerPhoneAvailable(phone: string, farmerId?: string) {
+    const duplicate = await this.prisma.farmer.findUnique({ where: { phone } });
+    if (duplicate && duplicate.id !== farmerId) {
+      throw new ConflictException('Mobile number already exists');
+    }
+  }
+
+  private async ensureFarmerNationalIdAvailable(nationalId?: string | null, farmerId?: string) {
+    if (!nationalId) return;
+    const duplicate = await this.prisma.farmer.findFirst({
+      where: { nationalIdNumber: nationalId, ...(farmerId ? { id: { not: farmerId } } : {}) },
+    });
+    if (duplicate) throw new ConflictException('National ID already exists');
+  }
+
+  private throwFarmerUniqueConflict(error: unknown): never {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      const target = error.meta?.target;
+      const fields = Array.isArray(target) ? target.map(String) : [String(target ?? '')];
+      if (fields.some((field) => field.includes('phone'))) {
+        throw new ConflictException('Mobile number already exists');
+      }
+      if (fields.some((field) => field.includes('nationalIdNumber'))) {
+        throw new ConflictException('National ID already exists');
+      }
+    }
+    throw error;
   }
 
   private jobFilter(filters: JobFilters): Prisma.JobWhereInput {
