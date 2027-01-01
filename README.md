@@ -59,6 +59,7 @@ MPESA_SHORTCODE=
 MPESA_PARTYA=
 MPESA_PASSKEY=
 MPESA_INITIATOR_NAME=
+# Plaintext initiator password; the API encrypts it with the certificate at runtime.
 MPESA_INITIATOR_PASSWORD=
 MPESA_CALLBACK_URL=https://api.example.com
 AGGREGATOR_PHONE=
@@ -67,6 +68,12 @@ PAYASSURE_PHONE=
 PAYASSURE_MPESA_NUMBER=
 CORS_ORIGIN=
 ```
+
+The API reads `ProductionCertificate.cer` from its working directory. The
+Docker image copies this public certificate into `/app`; replacing it requires
+rebuilding and redeploying the image. The API does not validate certificate
+dates; Safaricom may reject an obsolete certificate. The B2C encryption flow
+does not use `privatekey.pem`.
 
 Fixed-party and rate-card data can also be maintained through the Admin endpoints.
 

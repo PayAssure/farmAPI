@@ -1,6 +1,6 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { PartyRole } from '@prisma/client';
+import { PartyRole, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomInt, randomUUID } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
@@ -19,7 +19,28 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(password, 10);
     const normalizedEmail = email.trim().toLowerCase();
     const normalizedPayout = payoutNumber ? normalizeKenyanPhone(payoutNumber, 'Payout number') : undefined;
-    const user = await this.prisma.user.create({ data: { username, email: normalizedEmail, passwordHash, payoutNumber: normalizedPayout } });
+    let user;
+    try {
+      user = await this.prisma.user.create({ data: { username, email: normalizedEmail, passwordHash, payoutNumber: normalizedPayout } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const target = error.meta?.target;
+        const fields = (Array.isArray(target) ? target : [target]).map((field) => String(field ?? '').toLowerCase());
+        if (fields.some((field) => field.includes('email'))) {
+          throw new ConflictException({
+            errorCode: 'EMAIL_ALREADY_REGISTERED',
+            message: 'An account with this email already exists.',
+          });
+        }
+        if (fields.some((field) => field.includes('username'))) {
+          throw new ConflictException({
+            errorCode: 'USERNAME_ALREADY_REGISTERED',
+            message: 'An account with this username already exists.',
+          });
+        }
+      }
+      throw error;
+    }
     return { id: user.id, username: user.username, email: user.email, role: user.role, payoutNumber: user.payoutNumber };
   }
 

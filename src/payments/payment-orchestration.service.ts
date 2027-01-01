@@ -2,7 +2,18 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
+import { maskPhoneNumber } from '../common/logging';
+import { normalizeKenyanPhone } from '../common/phone';
 import { PaymentEventDispatcherService } from './payment-event-dispatcher.service';
+
+function resolveFixedPartyPayoutNumber(
+  envNumber: string | undefined,
+  storedNumber: string | null | undefined,
+  label: string,
+): string | null {
+  const payoutNumber = envNumber?.trim() || storedNumber;
+  return payoutNumber ? normalizeKenyanPhone(payoutNumber, label) : null;
+}
 
 interface StkCallbackBody {
   Body?: {
@@ -228,13 +239,23 @@ export class PaymentOrchestrationService {
         });
         const aggregator = await tx.fixedPartySetting.findUnique({ where: { id: 'aggregator' } });
         const platform = await tx.fixedPartySetting.findUnique({ where: { id: 'platform' } });
+        const aggregatorPayoutNumber = resolveFixedPartyPayoutNumber(
+          process.env.AGGREGATOR_MPESA_NUMBER,
+          aggregator?.mpesaPayoutNumber,
+          'Aggregator payout number',
+        );
+        const platformPayoutNumber = resolveFixedPartyPayoutNumber(
+          process.env.PAYASSURE_MPESA_NUMBER,
+          platform?.mpesaPayoutNumber,
+          'PayAssure payout number',
+        );
 
         const shares = [
           { role: 'TRACTOR_OWNER' as const, partyId: owner?.id ?? null, party: owner, partyName: owner?.name ?? null, payoutNumber: owner?.user?.payoutNumber ?? owner?.mpesaPayoutNumber ?? null, amount: rateCard.tractorOwnerPerAcre * job.acres, payout: true },
           { role: 'DRIVER' as const, partyId: driver?.id ?? null, party: driver, partyName: driver?.name ?? null, payoutNumber: driver?.user?.payoutNumber ?? driver?.mpesaPayoutNumber ?? null, amount: rateCard.driverPerAcre * job.acres, payout: true },
           { role: 'SACCO' as const, partyId: sacco?.id ?? null, party: sacco, partyName: sacco?.name ?? null, payoutNumber: sacco?.user?.payoutNumber ?? sacco?.mpesaPayoutNumber ?? null, amount: rateCard.saccoPerAcre * job.acres, payout: true },
-          { role: 'AGGREGATOR' as const, partyId: null, party: aggregator, partyName: aggregator?.name ?? null, payoutNumber: aggregator?.mpesaPayoutNumber ?? null, amount: rateCard.aggregatorPerAcre * job.acres, payout: false },
-          { role: 'PLATFORM' as const, partyId: null, party: platform, partyName: platform?.name ?? null, payoutNumber: platform?.mpesaPayoutNumber ?? null, amount: rateCard.platformPerAcre * job.acres, payout: false },
+          { role: 'AGGREGATOR' as const, partyId: null, party: aggregator, partyName: aggregator?.name ?? null, payoutNumber: aggregatorPayoutNumber, amount: rateCard.aggregatorPerAcre * job.acres, payout: rateCard.aggregatorPerAcre > 0 },
+          { role: 'PLATFORM' as const, partyId: null, party: platform, partyName: platform?.name ?? null, payoutNumber: platformPayoutNumber, amount: rateCard.platformPerAcre * job.acres, payout: rateCard.platformPerAcre > 0 },
         ];
         const allocatedAmount = shares.reduce((sum, share) => sum + share.amount, 0);
         if (allocatedAmount !== payment.amount) {
@@ -282,7 +303,7 @@ export class PaymentOrchestrationService {
             role: share.role,
             partyId: share.partyId,
             partyName: share.partyName,
-            payoutNumber: share.payoutNumber,
+            payoutNumber: share.payoutNumber ? maskPhoneNumber(share.payoutNumber) : null,
             amount: share.amount,
             payoutRequired: share.payout,
           }))),
@@ -452,7 +473,7 @@ export class PaymentOrchestrationService {
             this.logger.log(
               `PAYOUT QUEUE jobId=${job.id} paymentId=${payment.id} payoutId=${payout.id} role=${share.role} ` +
               `partyId=${share.partyId || 'none'} partyName=${share.partyName || 'none'} ` +
-              `payoutNumber=${share.payoutNumber} amount=${share.amount}`,
+              `payoutNumber=${maskPhoneNumber(share.payoutNumber)} amount=${share.amount}`,
             );
           }
         }

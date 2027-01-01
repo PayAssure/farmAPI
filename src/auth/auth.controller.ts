@@ -131,6 +131,7 @@ export class AuthController {
       },
     },
   })
+  @ApiResponse({ status: 409, description: 'The email or username is already registered.' })
   register(@Body() body: { username: string; email: string; password: string; payoutNumber?: string }) {
     return this.auth.register(body.username, body.email, body.password, body.payoutNumber);
   }

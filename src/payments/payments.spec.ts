@@ -31,8 +31,3 @@ test('payout timeout remains unresolved', () => {
   assert.equal(payoutStatus === 'FAILED', false);
   assert.equal(payoutStatus, 'TIMEOUT');
 });
-
-test('fixed parties are allocations not immediate payouts', () => {
-  const fixedPartyStatuses = ['PENDING', 'PENDING'];
-  assert.deepEqual(fixedPartyStatuses, ['PENDING', 'PENDING']);
-});

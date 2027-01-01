@@ -31,6 +31,7 @@ COPY --chown=node:node --from=build /app/dist ./dist
 COPY --chown=node:node --from=build /app/prisma ./prisma
 COPY --chown=node:node scripts/start-api.sh ./scripts/start-api.sh
 COPY --chown=node:node documentation/openapi.json ./documentation/openapi.json
+COPY --chown=node:node ["ProductionCertificate.cer", "./ProductionCertificate.cer"]
 
 USER node
 

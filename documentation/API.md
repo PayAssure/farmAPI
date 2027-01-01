@@ -19,8 +19,8 @@ PayAssure Farm API handles M-Pesa payment flows for tractor plowing jobs. A driv
 5. Safaricom calls the M-Pesa callback endpoint.
 6. The API verifies the callback amount equals the job total.
 7. If matched, PayAssure atomically records the payment, five allocations, ledger entries and durable payout instructions.
-8. A PostgreSQL-backed worker dispatches M-Pesa B2C payouts to the owner, driver and SACCO separately from the STK callback.
-9. Aggregator and PayAssure amounts remain internal allocations and are not falsely marked as successful external transfers.
+8. A PostgreSQL-backed worker dispatches M-Pesa B2C payouts to the owner, driver, SACCO, aggregator and PayAssure separately from the STK callback.
+9. Aggregator and PayAssure payout numbers come from `AGGREGATOR_MPESA_NUMBER` and `PAYASSURE_MPESA_NUMBER`; positive rate-card shares are queued for external transfer.
 10. Safaricom B2C result and timeout callbacks update each payout independently.
 
 ## Authentication
@@ -75,7 +75,9 @@ Full credentials and Party IDs: [Seeded user credentials](SEEDED_USER_CREDENTIAL
 
 ## Register
 
-`POST /auth/register` is public and creates an unlinked user account.
+`POST /auth/register` is public and creates an unlinked user account with the
+`USER` account role. Email addresses are trimmed and stored in lowercase. The
+optional `payoutNumber` is normalized as a Kenyan phone number.
 
 Request:
 
@@ -83,7 +85,8 @@ Request:
 {
   "username": "new-farmer",
   "email": "farmer@example.com",
-  "password": "StrongPass123!"
+  "password": "StrongPass123!",
+  "payoutNumber": "254700000001"
 }
 ```
 
@@ -97,6 +100,11 @@ Success `201`:
   "role": "USER"
 }
 ```
+
+Error `409 Conflict`: `EMAIL_ALREADY_REGISTERED` or
+`USERNAME_ALREADY_REGISTERED` when the email or username is already in use.
+See the [account registration guide](ACCOUNT_REGISTRATION.md) for request and
+response details.
 
 ## Login
 
@@ -316,8 +324,8 @@ Success `200`:
         { "partyRole": "TRACTOR_OWNER", "amount": 9300, "payoutStatus": "SUBMITTED" },
         { "partyRole": "DRIVER", "amount": 600, "payoutStatus": "SUBMITTED" },
         { "partyRole": "SACCO", "amount": 300, "payoutStatus": "SUBMITTED" },
-        { "partyRole": "AGGREGATOR", "amount": 150, "payoutStatus": "PENDING" },
-        { "partyRole": "PLATFORM", "amount": 150, "payoutStatus": "PENDING" }
+        { "partyRole": "AGGREGATOR", "amount": 150, "payoutStatus": "SUBMITTED" },
+        { "partyRole": "PLATFORM", "amount": 150, "payoutStatus": "SUBMITTED" }
       ]
     }
   ]
@@ -350,6 +358,24 @@ Success `200`:
 Error `400`: invalid date format. Error `404`: no matching driver jobs may return an empty array.
 
 # Parties
+
+## List SACCOs
+
+`GET /parties/saccos`
+
+Lists existing SACCOs without requiring authentication. Each result contains only
+the public `id` and `name` fields.
+
+Success `200`:
+
+```json
+[
+  {
+    "id": "party_sacco_1",
+    "name": "Example SACCO"
+  }
+]
+```
 
 ## Register a tractor owner
 
@@ -1010,9 +1036,9 @@ Errors: `500` database failure.
 | `MPESA_PARTYA` | M-Pesa party A |
 | `MPESA_PASSKEY` | STK push password passkey |
 | `MPESA_INITIATOR_NAME` | B2C initiator |
-| `MPESA_INITIATOR_PASSWORD` | B2C security credential source |
+| `MPESA_INITIATOR_PASSWORD` | Plaintext B2C initiator password; RSA-encrypted at runtime before sending to Daraja |
 | `MPESA_CALLBACK_URL` | Public callback base URL |
-| `AGGREGATOR_PHONE` | Seed fixed aggregator phone |
-| `AGGREGATOR_MPESA_NUMBER` | Seed fixed aggregator payout number |
-| `PAYASSURE_PHONE` | Seed PayAssure fixed phone |
-| `PAYASSURE_MPESA_NUMBER` | Seed PayAssure fixed payout number |
+| `AGGREGATOR_PHONE` | Aggregator contact phone |
+| `AGGREGATOR_MPESA_NUMBER` | Aggregator B2C payout number (overrides the stored fixed-party number) |
+| `PAYASSURE_PHONE` | PayAssure contact phone |
+| `PAYASSURE_MPESA_NUMBER` | PayAssure B2C payout number (overrides the stored fixed-party number) |

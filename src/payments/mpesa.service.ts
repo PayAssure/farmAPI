@@ -1,7 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { X509Certificate } from 'crypto';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
+import { maskPhoneNumber, serializeRedacted } from '../common/logging';
+import { encryptInitiatorPassword } from './mpesa-credential';
 
 @Injectable()
 export class MpesaService {
+  private readonly logger = new Logger(MpesaService.name);
+
   private get baseUrl() {
     return process.env.MPESA_ENVIRONMENT === 'production'
       ? 'https://api.safaricom.co.ke'
@@ -89,33 +96,71 @@ export class MpesaService {
   }
 
   async b2c(phone: string, amount: number, splitId: string) {
+    const initiatorPassword = process.env.MPESA_INITIATOR_PASSWORD;
+    if (!initiatorPassword) {
+      throw new Error('M-Pesa B2C initiator password is not configured');
+    }
+    const certificatePath = resolve(process.cwd(), 'ProductionCertificate.cer');
+    const certificate = new X509Certificate(readFileSync(certificatePath));
+    const securityCredential = encryptInitiatorPassword(initiatorPassword, certificate.publicKey);
     const token = await this.getAccessToken();
     const base = `${(process.env.MPESA_CALLBACK_URL || '').replace(/\/+$/, '')}/payments/callbacks`;
+    const requestUrl = `${this.baseUrl}/mpesa/b2c/v1/paymentrequest`;
+    const requestBody = {
+      InitiatorName: process.env.MPESA_INITIATOR_NAME,
+      SecurityCredential: securityCredential,
+      CommandID: 'BusinessPayment',
+      Amount: amount,
+      PartyA: process.env.MPESA_SHORTCODE,
+      PartyB: phone,
+      Remarks: 'PayAssure Farm settlement',
+      Occasion: splitId,
+      QueueTimeOutURL: `${base}/b2c-timeout/${splitId}`,
+      ResultURL: `${base}/b2c-result/${splitId}`,
+    };
+    this.logger.log(`M-Pesa B2C request ${serializeRedacted({
+      environment: process.env.MPESA_ENVIRONMENT || 'sandbox',
+      url: requestUrl,
+      initiatorName: process.env.MPESA_INITIATOR_NAME || '[NOT CONFIGURED]',
+      securityCredential: '[ENCRYPTED; VALUE REDACTED]',
+      commandId: requestBody.CommandID,
+      amount: requestBody.Amount,
+      partyA: requestBody.PartyA,
+      recipientNumberMasked: maskPhoneNumber(phone),
+      remarks: requestBody.Remarks,
+      occasion: requestBody.Occasion,
+      queueTimeoutUrl: requestBody.QueueTimeOutURL,
+      resultUrl: requestBody.ResultURL,
+    })}`);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30_000);
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}/mpesa/b2c/v1/paymentrequest`, {
+      response = await fetch(requestUrl, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({
-        InitiatorName: process.env.MPESA_INITIATOR_NAME,
-        SecurityCredential: process.env.MPESA_INITIATOR_PASSWORD,
-        CommandID: 'BusinessPayment',
-        Amount: amount,
-        PartyA: process.env.MPESA_SHORTCODE,
-        PartyB: phone,
-        Remarks: 'PayAssure Farm settlement',
-        Occasion: splitId,
-        QueueTimeOutURL: `${base}/b2c-timeout/${splitId}`,
-        ResultURL: `${base}/b2c-result/${splitId}`,
-      }),
+      body: JSON.stringify(requestBody),
       });
     } finally {
       clearTimeout(timeout);
     }
-    if (!response.ok) throw new Error('M-Pesa B2C payout failed');
-    return response.json() as Promise<Record<string, unknown>>;
+    const responseText = await response.text();
+    let responseData: Record<string, unknown>;
+    try {
+      responseData = JSON.parse(responseText) as Record<string, unknown>;
+    } catch {
+      this.logger.error(
+        `M-Pesa B2C response HTTP ${response.status} returned non-JSON content; body omitted`,
+      );
+      throw new Error(`M-Pesa B2C returned an invalid response (HTTP ${response.status})`);
+    }
+    this.logger.log(
+      `M-Pesa B2C response HTTP ${response.status} splitId=${splitId} data=${serializeRedacted(responseData)}`,
+    );
+    if (!response.ok) {
+      throw new Error(`M-Pesa B2C payout failed (HTTP ${response.status}): ${serializeRedacted(responseData)}`);
+    }
+    return responseData;
   }
 }

@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { maskPhoneNumber } from '../common/logging';
 import { MpesaService } from './mpesa.service';
 import { PaymentEventDispatcherService } from './payment-event-dispatcher.service';
 
@@ -147,9 +148,10 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
 
+        const payoutPhone = payout.phoneSnapshot;
         try {
           const response = await this.mpesa.b2c(
-            payout.phoneSnapshot,
+            payoutPhone,
             payout.amount,
             payout.splitId,
           );
@@ -219,7 +221,7 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
               `PAYOUT DISPATCHED payoutId=${payout.id} jobId=${payout.split.payment.jobId} ` +
               `paymentId=${payout.split.payment.id} role=${payout.split.partyRole} ` +
               `partyId=${payout.split.partyId || 'none'} partyName=${payout.split.party?.name || 'none'} ` +
-              `payoutNumber=${payout.phoneSnapshot} amount=${payout.amount} ` +
+              `payoutNumber=${maskPhoneNumber(payoutPhone)} amount=${payout.amount} ` +
               `conversationId=${conversationId || 'none'} originatorId=${originatorId || 'none'}`,
             );
           });
@@ -271,7 +273,7 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
             this.logger.error(
               `PAYOUT REQUIRES REVIEW payoutId=${payout.id} jobId=${payout.split.payment.jobId} ` +
               `paymentId=${payout.split.payment.id} role=${payout.split.partyRole} ` +
-              `payoutNumber=${payout.phoneSnapshot} amount=${payout.amount} error=${message}`,
+              `payoutNumber=${maskPhoneNumber(payoutPhone)} amount=${payout.amount} error=${message}`,
             );
             await this.paymentEvents.emit({
               paymentId: payout.split.paymentId,
@@ -361,7 +363,7 @@ export class PayoutWorkerService implements OnModuleInit, OnModuleDestroy {
           this.logger.warn(
             `PAYOUT DISPATCH FAILED payoutId=${payout.id} jobId=${payout.split.payment.jobId} ` +
             `paymentId=${payout.split.payment.id} role=${payout.split.partyRole} ` +
-            `payoutNumber=${payout.phoneSnapshot} amount=${payout.amount} ` +
+            `payoutNumber=${maskPhoneNumber(payoutPhone)} amount=${payout.amount} ` +
             `${payout.attemptCount >= 5 ? 'retry=no attempts exhausted' : 'retryIn=60s'} error=${message}`,
           );
         }

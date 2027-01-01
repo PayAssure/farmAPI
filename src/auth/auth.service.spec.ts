@@ -1,9 +1,32 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import * as bcrypt from 'bcrypt';
+import { Prisma } from '@prisma/client';
 import { AuthService } from './auth.service';
 import { EmailService } from './email.service';
 import { PrismaService } from '../common/prisma.service';
+
+test('registration returns conflict for an already registered email', async () => {
+  const prisma = {
+    user: {
+      create: async () => {
+        throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+          code: 'P2002',
+          clientVersion: '5.0.0',
+          meta: { target: ['email'] },
+        });
+      },
+    },
+  } as unknown as PrismaService;
+  const service = new AuthService(prisma, {} as never, {} as never);
+
+  await assert.rejects(
+    () => service.register('new-user', 'existing@example.com', 'StrongPass123!'),
+    (error: any) =>
+      error.status === 409 &&
+      error.getResponse().errorCode === 'EMAIL_ALREADY_REGISTERED',
+  );
+});
 
 interface UserUpdateData {
   passwordHash: string;

@@ -2,6 +2,7 @@ import { Controller, Get, HttpCode, HttpStatus, Logger, NotFoundException, Param
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { serializeRedacted } from '../common/logging';
 import { PrismaService } from '../common/prisma.service';
 import { PaymentOrchestrationService } from './payment-orchestration.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -140,12 +141,15 @@ export class PaymentsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Record an M-Pesa B2C payout result' })
   async b2cCallback(@Param('splitId') splitId: string, @Req() req: any) {
-    this.logger.log(`M-Pesa B2C result callback received splitId=${splitId} data=${JSON.stringify(req.body || {})}`);
+    this.logger.log(`M-Pesa B2C result callback received splitId=${splitId} data=${serializeRedacted(req.body || {})}`);
     const payout = await this.prisma.payout.findUnique({
       where: { splitId },
       include: { split: true },
     });
-    if (!payout) return { success: true, acknowledged: true };
+    if (!payout) {
+      this.logger.warn(`M-Pesa B2C result callback has no payout splitId=${splitId}`);
+      return { success: true, acknowledged: true };
+    }
     if (payout.status === 'SUCCESSFUL' || payout.status === 'FAILED') {
       this.logger.log(`Duplicate B2C result ignored splitId=${splitId} payoutStatus=${payout.status}`);
       return { success: true, acknowledged: true, duplicate: true };
@@ -153,6 +157,7 @@ export class PaymentsController {
     const result = req.body?.Result || req.body?.result || {};
     const resultCode = Number(result.ResultCode);
     const conversationId = String(result.ConversationID || result.OriginatorConversationID || '');
+    const originatorId = String(result.OriginatorConversationID || '');
     const eventKey = `b2c-result:${splitId}:${conversationId}:${Number.isInteger(resultCode) ? resultCode : 'missing'}`;
     let status: 'SUCCESSFUL' | 'FAILED' | null = null;
     try {
@@ -243,7 +248,8 @@ export class PaymentsController {
         },
       });
       const payoutSplits = payment?.splits.filter((split) =>
-        ['TRACTOR_OWNER', 'DRIVER', 'SACCO'].includes(split.partyRole),
+        split.amount > 0 &&
+        ['TRACTOR_OWNER', 'DRIVER', 'SACCO', 'AGGREGATOR', 'PLATFORM'].includes(split.partyRole),
       ) ?? [];
       const allPayoutsSuccessful = payoutSplits.length > 0 &&
         payoutSplits.every((split) => split.payout?.status === 'SUCCESSFUL');
@@ -266,6 +272,12 @@ export class PaymentsController {
         failureReason: `Daraja payout result code ${Number.isInteger(resultCode) ? resultCode : 'unknown'}`,
       });
     }
+    this.logger.log(
+      `M-Pesa B2C result callback processed splitId=${splitId} payoutId=${payout.id} ` +
+      `status=${status || 'unchanged'} resultCode=${Number.isInteger(resultCode) ? resultCode : 'unknown'} ` +
+      `conversationId=${conversationId || 'none'} originatorId=${originatorId || 'none'} ` +
+      `result=${serializeRedacted(result)}`,
+    );
     return { success: true, acknowledged: true };
   }
 
@@ -273,12 +285,15 @@ export class PaymentsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Record an M-Pesa B2C payout timeout' })
   async b2cTimeout(@Param('splitId') splitId: string, @Req() req: any) {
-    this.logger.log(`M-Pesa B2C timeout callback received splitId=${splitId} data=${JSON.stringify(req.body || {})}`);
+    this.logger.log(`M-Pesa B2C timeout callback received splitId=${splitId} data=${serializeRedacted(req.body || {})}`);
     const payout = await this.prisma.payout.findUnique({
       where: { splitId },
       include: { split: true },
     });
-    if (!payout) return { success: true, acknowledged: true };
+    if (!payout) {
+      this.logger.warn(`M-Pesa B2C timeout callback has no payout splitId=${splitId}`);
+      return { success: true, acknowledged: true };
+    }
     if (payout.status === 'SUCCESSFUL' || payout.status === 'FAILED') {
       this.logger.log(`Duplicate B2C timeout ignored splitId=${splitId} payoutStatus=${payout.status}`);
       return { success: true, acknowledged: true, duplicate: true };
@@ -348,6 +363,10 @@ export class PaymentsController {
       failureStage: 'payout',
       failureReason: 'B2C_TIMEOUT',
     });
+    this.logger.log(
+      `M-Pesa B2C timeout callback processed splitId=${splitId} payoutId=${payout.id} ` +
+      `conversationId=${conversationId || 'none'} result=${serializeRedacted(result)}`,
+    );
     return { success: true, acknowledged: true, status: 'TIMEOUT' };
   }
 }
